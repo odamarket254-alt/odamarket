@@ -22,6 +22,8 @@ import { OrderReceiptData } from "../components/receipt/OrderReceipt";
 import { downloadDigitalReceiptPdf } from "../utils/receiptPdf";
 import { generateWhatsAppMessage, getWhatsAppUrl, WhatsAppOrderData } from "../lib/whatsapp";
 import { normalizeKenyanPhone } from "../lib/kenyanPhone";
+import { FESTIVE_DECORATIONS } from "../lib/constants";
+import { SantaHatOverlay } from "../components/ui/SantaHatOverlay";
 import { toPng, toBlob } from "html-to-image";
 import { 
   Download,
@@ -1657,12 +1659,19 @@ export default function CheckoutPage() {
                     <CheckCircle2 className="w-3 h-3" /> Selected
                   </div>
                   <div className="flex items-center gap-4">
-                    <div className="w-14 h-14 bg-white rounded-[12px] shadow-sm flex items-center justify-center shrink-0 p-1 overflow-hidden">
-                      <img
-                        src="/assets/aistudio/image_7405f166.png"
-                        alt="Safaricom M-Pesa"
-                        className="w-full h-full object-contain brightness-[1.11] contrast-[1.06] select-none pointer-events-none"
-                      />
+                    <div className="relative w-14 h-14 shrink-0">
+                      <div className="w-full h-full bg-white rounded-[12px] shadow-sm flex items-center justify-center p-1 overflow-hidden">
+                        <img
+                          src="/assets/aistudio/image_7405f166.png"
+                          alt="Safaricom M-Pesa"
+                          className="w-full h-full object-contain brightness-[1.11] contrast-[1.06] select-none pointer-events-none"
+                        />
+                      </div>
+                      {FESTIVE_DECORATIONS.enableChristmasLogoHats && (
+                        <SantaHatOverlay
+                          className="absolute -top-3 -left-2 w-7 h-auto -rotate-[22deg] pointer-events-none select-none z-10 drop-shadow-xs"
+                        />
+                      )}
                     </div>
                     <div>
                       <h3 className="text-slate-900 font-bold text-[18px]">M-Pesa STK Push</h3>

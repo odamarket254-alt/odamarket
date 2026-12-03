@@ -1,14 +1,20 @@
 import { useState } from "react";
 import { cn } from "../../lib/utils";
-import { LOGO_PATH } from "../../lib/constants";
+import { FESTIVE_DECORATIONS, LOGO_PATH } from "../../lib/constants";
+import { SantaHatOverlay } from "./SantaHatOverlay";
 
 interface LogoProps {
   className?: string;
   imageClassName?: string;
   noBlend?: boolean;
+  showFestiveHat?: boolean;
 }
 
-export function Logo({ className, imageClassName }: LogoProps) {
+export function Logo({
+  className,
+  imageClassName,
+  showFestiveHat = FESTIVE_DECORATIONS.enableChristmasLogoHats,
+}: LogoProps) {
   const [hasError, setHasError] = useState(false);
 
   if (hasError) {
@@ -33,6 +39,12 @@ export function Logo({ className, imageClassName }: LogoProps) {
           setHasError(true);
         }}
       />
+      {showFestiveHat && (
+        <SantaHatOverlay
+          className="absolute left-[13%] top-[0%] w-[18.5%] h-auto -rotate-[25deg] pointer-events-none select-none z-10 drop-shadow-xs"
+        />
+      )}
     </div>
   );
 }
+

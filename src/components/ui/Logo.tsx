@@ -41,7 +41,7 @@ export function Logo({
       />
       {showFestiveHat && (
         <SantaHatOverlay
-          className="absolute left-[13%] top-[0%] w-[18.5%] h-auto -rotate-[25deg] pointer-events-none select-none z-10 drop-shadow-xs"
+          className="absolute left-[53.4%] top-[15.5%] w-[16.5%] h-auto -translate-x-1/2 -rotate-[20deg] pointer-events-none select-none z-10 drop-shadow-xs"
         />
       )}
     </div>

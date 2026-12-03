@@ -4,7 +4,8 @@ import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
+import { CUSTOMER_MESSAGES, notifyAppError } from "../lib/errorHandling";
 import { Lock, Eye, EyeOff, ArrowRight } from "lucide-react";
 import { motion } from "motion/react";
 import { cn } from "../lib/utils";
@@ -31,18 +32,23 @@ export default function ResetPasswordPage() {
   useEffect(() => {
     // Check if we have an active session or a recovery token in the URL hash
     const checkSession = async () => {
-      // Check for errors in the hash or query string
       const hashParams = new URLSearchParams(window.location.hash.replace('#', '?'));
       const searchParams = new URLSearchParams(window.location.search);
       const errorDesc = hashParams.get("error_description") || searchParams.get("error_description");
-      
+
       if (errorDesc) {
-        toast.error(errorDesc.replace(/\+/g, ' '));
+        notifyAppError(
+          { message: errorDesc.replace(/\+/g, ' ') },
+          {
+            operation: "password_reset",
+            fallbackMessage: "Your password reset link has expired or is invalid. Please request a new one.",
+          }
+        );
         navigate("/forgot-password", { replace: true });
         return;
       }
 
-      const { data } = await supabase.auth.getSession();
+      await supabase.auth.getSession();
     };
     checkSession();
   }, [navigate]);
@@ -56,6 +62,11 @@ export default function ResetPasswordPage() {
   });
 
   const onSubmit = async (data: ResetPasswordFormValues) => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
     setIsLoading(true);
     try {
       const { error } = await supabase.auth.updateUser({
@@ -63,11 +74,14 @@ export default function ResetPasswordPage() {
       });
 
       if (error) throw error;
-      
-      toast.success("Password successfully updated!");
+
+      notify.success("Password successfully updated!");
       navigate("/login", { replace: true });
     } catch (error: any) {
-      toast.error(error.message || "Failed to update password");
+      notifyAppError(error, {
+        operation: "password_reset",
+        fallbackMessage: "We couldn't update your password. Please try again.",
+      });
     } finally {
       setIsLoading(false);
     }

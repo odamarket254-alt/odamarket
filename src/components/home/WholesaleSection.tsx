@@ -7,7 +7,8 @@ import { OptimizedImage } from '../ui/OptimizedImage';
 import { useCartStore } from '../../store/useCartStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useWishlistStore } from '../../store/useWishlistStore';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { logClientDeveloperError } from '../../lib/errorHandling';
 import { useTranslation } from '../../context/LanguageContext';
 
 interface WholesaleSectionProps {
@@ -32,17 +33,11 @@ export const WholesaleSection = ({ products: initialProducts }: WholesaleSection
         .limit(10);
         
       if (error) {
-        console.error('[Supabase Request Failed] WholesaleSection:', {
-          message: error.message,
-          code: error.code,
-          details: error.details,
-          hint: error.hint
-        });
         throw error;
       }
       setProducts(data || []);
     } catch (err) {
-      console.error('[Supabase Request Failed] WholesaleSection fetch error:', err);
+      logClientDeveloperError(err, { operation: 'catalog_load', extra: { component: 'WholesaleSection' } });
     } finally {
       setIsLoading(false);
     }
@@ -126,14 +121,14 @@ const WholesaleProductCard = ({ product }: { product: any }) => {
       image_url: product.image_url || "https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&q=80",
       seller_id: product.seller_id,
     }, product.wholesale_min_qty || 1);
-    toast.success("Added bulk to cart");
+    notify.success("Added bulk to cart");
   };
 
   const handleWishlist = (e: any) => {
     e.preventDefault();
     e.stopPropagation();
     if (!user) {
-      toast.error("Please login to manage your wishlist");
+      notify.warning("Please sign in to manage your wishlist.");
       return;
     }
     toggleWishlist(user.id, product.id);

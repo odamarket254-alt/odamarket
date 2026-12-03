@@ -6,6 +6,8 @@ import {
   sendEmailVerificationEmail,
   sendRegistrationEmail
 } from '../emailService.js';
+import { sendSafeApiError } from './apiErrorHandler.js';
+import { CUSTOMER_MESSAGES } from '../src/lib/errorMapper.js';
 
 const router = express.Router();
 
@@ -179,8 +181,10 @@ router.post('/profile-created', async (req, res) => {
       resendId: resendMessageId
     });
   } catch (error: any) {
-    console.error('[Webhook:profile-created] Error processing trigger request:', error);
-    return res.status(500).json({ error: error.message || 'Internal server error processing profile webhook' });
+    return sendSafeApiError(res, error, {
+      operation: 'general',
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
   }
 });
 

@@ -4,7 +4,8 @@ import { getWhatsAppLink } from "../utils/whatsapp";
 import { Link, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
+import { CUSTOMER_MESSAGES, notifyAppError } from "../lib/errorHandling";
 import { Input } from "../components/ui/Input";
 import { Textarea } from "../components/ui/Textarea";
 
@@ -64,6 +65,12 @@ export default function HelpCenterPage() {
 
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -72,7 +79,7 @@ export default function HelpCenterPage() {
       const randomStr = Math.floor(Math.random() * 1000).toString().padStart(3, '0');
       const ticketNumber = `ODA-${dateStr}-${randomStr}`;
 
-      const { data, error } = await supabase.from('support_tickets').insert([
+      const { error } = await supabase.from('support_tickets').insert([
         {
           ticket_number: ticketNumber,
           customer_id: user?.id || null,
@@ -90,25 +97,24 @@ export default function HelpCenterPage() {
       ]);
 
       if (error) {
-        // Handle case where table doesn't exist yet
         if (error.code === '42P01') {
-           toast.error("Support system is currently undergoing maintenance. Please use WhatsApp.");
-           return;
+          notify.warning("Support ticketing is temporarily unavailable. Please reach us on WhatsApp.");
+          return;
         }
         throw error;
       }
 
-      toast.success("Support request submitted successfully!");
+      notify.success("Support request submitted successfully!");
       if (user) {
         navigate(`/help-center/ticket/${ticketNumber}`);
       } else {
-        // Guests can't view tickets directly in the portal without auth
         setFormData({ name: '', email: '', phone: '', order_id: '', category: 'General Inquiry', subject: '', description: '' });
       }
-
     } catch (error: any) {
-      console.error('Error submitting ticket:', error);
-      toast.error(error.message || "Failed to submit request.");
+      notifyAppError(error, {
+        operation: 'support',
+        fallbackMessage: CUSTOMER_MESSAGES.general,
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -197,7 +203,7 @@ export default function HelpCenterPage() {
                     if (user) {
                       setShowForm(true);
                     } else {
-                      toast.error("Please log in to submit a support ticket.");
+                      notify.warning("Please sign in to submit a support ticket.");
                       navigate("/login");
                     }
                   }}

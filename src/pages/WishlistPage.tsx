@@ -5,7 +5,7 @@ import { Heart, Search, Grid, List, Trash2, Eye, Minus, Plus, ShoppingCart, Info
 import { useCartStore } from "../store/useCartStore";
 import { useAuthStore } from "../store/useAuthStore";
 import { useWishlistStore } from "../store/useWishlistStore";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
 import { formatCurrency } from "../lib/utils";
 
 export default function WishlistPage() {
@@ -33,7 +33,7 @@ export default function WishlistPage() {
       image_url: product.image_url || 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=500&q=80',
       seller_id: product.seller_id
     });
-    toast.success("Added to cart");
+    notify.success("Added to cart");
   };
 
   const validWishlist = wishlist.filter(item => item.products);
@@ -46,7 +46,7 @@ export default function WishlistPage() {
         added++;
       }
     });
-    if (added > 0) toast.success(`Added ${added} items to cart`);
+    if (added > 0) notify.success(`Added ${added} items to cart`);
   };
 
   const availableItems = validWishlist.filter(item => item.products.stock > 0).length;

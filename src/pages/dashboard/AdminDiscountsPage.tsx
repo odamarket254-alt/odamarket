@@ -4,7 +4,7 @@ import { Badge } from "../../components/ui/Badge";
 import { Input } from "../../components/ui/Input";
 import { Button } from "../../components/ui/Button";
 import { Plus } from "lucide-react";
-import { toast } from "sonner";
+import { notify } from "../../lib/notify";
 
 export default function AdminDiscountsPage() {
   const [coupons, setCoupons] = useState([
@@ -14,7 +14,7 @@ export default function AdminDiscountsPage() {
   ]);
 
   const handleAddCoupon = () => {
-    toast.info("Feature to add coupon will be connected to backend shortly.");
+    notify.info("Feature to add coupon will be connected to backend shortly.");
   };
 
   return (

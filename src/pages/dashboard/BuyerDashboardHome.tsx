@@ -15,7 +15,8 @@ import { OptimizedImage } from '../../components/ui/OptimizedImage';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { getWhatsAppLink } from '../../utils/whatsapp';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { CUSTOMER_MESSAGES, handleAppError, logClientDeveloperError, notifyAppError } from '../../lib/errorHandling';
 import { useTranslation } from '../../context/LanguageContext';
 
 interface OrderItem {
@@ -80,6 +81,12 @@ export function BuyerDashboardHome() {
     setIsLoading(true);
     setLoadError(null);
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setLoadError(CUSTOMER_MESSAGES.network);
+      setIsLoading(false);
+      return;
+    }
+
     try {
       // 1. Fetch Orders with Order Items from Supabase
       const { data: ordersData, error: ordersError } = await supabase
@@ -89,7 +96,7 @@ export function BuyerDashboardHome() {
         .order('created_at', { ascending: false });
 
       if (ordersError) {
-        console.warn('Orders query warning:', ordersError);
+        logClientDeveloperError(ordersError, { operation: 'order_load' });
       }
       setAllOrders(ordersData || []);
 
@@ -103,7 +110,7 @@ export function BuyerDashboardHome() {
           setWishlistIds(new Set(wlData.map(w => w.product_id)));
         }
       } catch (err) {
-        console.warn('Wishlist query error:', err);
+        logClientDeveloperError(err, { operation: 'general', extra: { section: 'wishlist' } });
       }
 
       // 3. Fetch Real Supermarket Products for Recommendations
@@ -115,7 +122,7 @@ export function BuyerDashboardHome() {
           .limit(8);
         setRecommendedProducts(prodData || []);
       } catch (err) {
-        console.warn('Products query error:', err);
+        logClientDeveloperError(err, { operation: 'product_load', extra: { section: 'recommended' } });
       }
 
       // 4. Fetch Real Categories
@@ -129,7 +136,7 @@ export function BuyerDashboardHome() {
           .limit(6);
         setCategories(catData || []);
       } catch (err) {
-        console.warn('Categories query error:', err);
+        logClientDeveloperError(err, { operation: 'product_load', extra: { section: 'categories' } });
       }
 
       // 5. Fetch Real Reward Points
@@ -141,12 +148,12 @@ export function BuyerDashboardHome() {
         const total = ptsData?.reduce((sum, curr) => sum + (curr.points || 0), 0) || 0;
         setRewardPoints(total);
       } catch (err) {
-        console.warn('Reward points error:', err);
+        logClientDeveloperError(err, { operation: 'general', extra: { section: 'reward_points' } });
       }
 
     } catch (err: any) {
-      console.error('Error loading dashboard data:', err);
-      setLoadError(err.message || 'Failed to load dashboard data. Please try again.');
+      const normalized = handleAppError(err, { operation: 'general' });
+      setLoadError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }
@@ -200,7 +207,7 @@ export function BuyerDashboardHome() {
     e.preventDefault();
     e.stopPropagation();
     if (!user) {
-      toast.error('Please log in to save items to your wishlist');
+      notify.error('Please sign in to save items to your wishlist.');
       return;
     }
 
@@ -211,27 +218,31 @@ export function BuyerDashboardHome() {
       updated.delete(productId);
       setWishlistIds(updated);
       try {
-        await supabase
+        const { error } = await supabase
           .from('wishlist_items')
           .delete()
           .eq('user_id', user.id)
           .eq('product_id', productId);
-        toast.success('Removed from wishlist');
-      } catch {
+        if (error) throw error;
+        notify.success('Removed from wishlist');
+      } catch (err) {
         updated.add(productId);
         setWishlistIds(updated);
+        notifyAppError(err, { operation: 'general' });
       }
     } else {
       updated.add(productId);
       setWishlistIds(updated);
       try {
-        await supabase
+        const { error } = await supabase
           .from('wishlist_items')
           .insert([{ user_id: user.id, product_id: productId }]);
-        toast.success('Saved to wishlist');
-      } catch {
+        if (error) throw error;
+        notify.success('Saved to wishlist');
+      } catch (err) {
         updated.delete(productId);
         setWishlistIds(updated);
+        notifyAppError(err, { operation: 'general' });
       }
     }
   };
@@ -246,7 +257,7 @@ export function BuyerDashboardHome() {
       price: effectivePrice.toString(),
       image_url: product.image_url || ''
     }, 1);
-    toast.success(`Added ${product.name} to cart`);
+    notify.success(`Added ${product.name} to cart`);
   };
 
   // Loading State

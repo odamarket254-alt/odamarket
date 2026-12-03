@@ -6,7 +6,7 @@ import { motion } from 'framer-motion';
 import { Button } from '../ui/Button';
 import { ProductCard } from '../products/ProductCard';
 import useEmblaCarousel from 'embla-carousel-react';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
 import { useTranslation } from '../../context/LanguageContext';
 
 export const HeroSection = ({ slides }: { slides: any[] }) => {
@@ -242,7 +242,7 @@ export const NewsletterSection = ({ settings }: { settings: any }) => (
           <p className="text-white/80 text-lg mb-8 max-w-md mx-auto md:mx-0">
             {settings?.storefront_newslettermanager?.content?.subtitle || "Subscribe to our newsletter and be the first to know about new arrivals, special promotions, and exclusive discounts."}
           </p>
-          <form className="flex flex-col sm:flex-row gap-3 max-w-lg mx-auto md:mx-0" onSubmit={(e) => { e.preventDefault(); toast.success("Subscribed successfully!"); }}>
+          <form className="flex flex-col sm:flex-row gap-3 max-w-lg mx-auto md:mx-0" onSubmit={(e) => { e.preventDefault(); notify.success("Subscribed successfully!"); }}>
             <div className="flex-1 relative">
               <Mail className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[#8B857D]" />
               <input type="email" placeholder="Enter your email address" required className="w-full h-14 pl-12 pr-4 rounded-full bg-[#FFFDF8] text-[#3A2418] focus:outline-none focus:ring-2 focus:ring-amber-400 border-0" />

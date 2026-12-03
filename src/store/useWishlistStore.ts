@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { supabase } from '../lib/supabase';
-import { toast } from 'sonner';
+import { CUSTOMER_MESSAGES, logClientDeveloperError, notifyAppError } from '../lib/errorHandling';
+import { notify } from '../lib/notify';
 
 interface WishlistItem {
   id: string;
@@ -34,17 +35,12 @@ export const useWishlistStore = create<WishlistState>((set, get) => ({
         .order('created_at', { ascending: false });
 
       if (error) {
-        console.error("Supabase Error Loading Wishlist:", {
-          message: error.message,
-          code: error.code,
-          details: error.details,
-          hint: error.hint
-        });
+        logClientDeveloperError(error, { operation: 'wishlist' });
         return;
       }
       set({ items: data || [], initialized: true });
     } catch (err) {
-      console.error("Unexpected error loading wishlist:", err);
+      logClientDeveloperError(err, { operation: 'wishlist' });
     } finally {
       set({ loading: false });
     }
@@ -52,7 +48,12 @@ export const useWishlistStore = create<WishlistState>((set, get) => ({
 
   toggleWishlist: async (userId: string, productId: string) => {
     if (!userId) {
-      toast.error("Please login to manage your wishlist");
+      notify.info("Please sign in to save items to your wishlist.");
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
       return;
     }
 
@@ -60,7 +61,6 @@ export const useWishlistStore = create<WishlistState>((set, get) => ({
     const existingItem = items.find(item => item.product_id === productId);
 
     if (existingItem) {
-      // Remove
       set({ items: items.filter(item => item.product_id !== productId) });
       try {
         const { error } = await supabase
@@ -69,25 +69,22 @@ export const useWishlistStore = create<WishlistState>((set, get) => ({
           .eq('id', existingItem.id);
 
         if (error) {
-          console.error("Supabase Error Removing Wishlist Item:", {
-            message: error.message,
-            code: error.code,
-            details: error.details,
-            hint: error.hint
-          });
-          // Revert on error
           set({ items });
-          toast.error("Failed to remove item from wishlist");
+          notifyAppError(error, {
+            operation: 'wishlist',
+            fallbackMessage: 'We could not update your wishlist right now. Please try again.',
+          });
           return;
         }
-        toast.success("Removed from wishlist");
+        notify.success("Removed from wishlist.");
       } catch (err) {
         set({ items });
-        console.error("Unexpected error removing wishlist item:", err);
-        toast.error("Failed to remove item");
+        notifyAppError(err, {
+          operation: 'wishlist',
+          fallbackMessage: 'We could not update your wishlist right now. Please try again.',
+        });
       }
     } else {
-      // Optimistic Add (without full product info, we'll refetch or insert minimal)
       try {
         const { data, error } = await supabase
           .from('wishlist_items')
@@ -96,21 +93,20 @@ export const useWishlistStore = create<WishlistState>((set, get) => ({
           .single();
 
         if (error) {
-          console.error("Supabase Error Adding Wishlist Item:", {
-            message: error.message,
-            code: error.code,
-            details: error.details,
-            hint: error.hint
+          notifyAppError(error, {
+            operation: 'wishlist',
+            fallbackMessage: 'We could not add this item to your wishlist. Please try again.',
           });
-          toast.error("Failed to add to wishlist");
           return;
         }
 
         set({ items: [data, ...items] });
-        toast.success("Added to wishlist");
+        notify.success("Added to wishlist.");
       } catch (err) {
-        console.error("Unexpected error adding wishlist item:", err);
-        toast.error("Failed to add to wishlist");
+        notifyAppError(err, {
+          operation: 'wishlist',
+          fallbackMessage: 'We could not add this item to your wishlist. Please try again.',
+        });
       }
     }
   },

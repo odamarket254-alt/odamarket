@@ -1,5 +1,7 @@
 import express from 'express';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { sendSafeApiError } from './apiErrorHandler.js';
+import { CUSTOMER_MESSAGES } from '../src/lib/errorMapper.js';
 
 const router = express.Router();
 
@@ -18,24 +20,42 @@ function getSupabase(): SupabaseClient | null {
 async function authenticateUser(req: express.Request, res: express.Response, next: express.NextFunction) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Unauthorized: Missing or invalid authorization header.' });
+    return res.status(401).json({
+      success: false,
+      error: CUSTOMER_MESSAGES.sessionExpired,
+      message: CUSTOMER_MESSAGES.sessionExpired,
+      errorCode: 'SESSION_EXPIRED',
+    });
   }
 
   const token = authHeader.split(' ')[1];
   const supabase = getSupabase();
   if (!supabase) {
-    return res.status(500).json({ error: 'Database service unavailable.' });
+    return sendSafeApiError(res, new Error('Database service unavailable'), {
+      operation: 'notification',
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
   }
 
   try {
     const { data: { user }, error } = await supabase.auth.getUser(token);
     if (error || !user) {
-      return res.status(401).json({ error: 'Unauthorized: Invalid authentication session.' });
+      return res.status(401).json({
+        success: false,
+        error: CUSTOMER_MESSAGES.sessionExpired,
+        message: CUSTOMER_MESSAGES.sessionExpired,
+        errorCode: 'SESSION_EXPIRED',
+      });
     }
     (req as any).user = user;
     next();
   } catch (err: any) {
-    return res.status(401).json({ error: 'Authentication failed.', details: err.message });
+    return sendSafeApiError(res, err, {
+      operation: 'session',
+      httpStatus: 401,
+      customerMessage: CUSTOMER_MESSAGES.sessionExpired,
+    });
   }
 }
 
@@ -53,7 +73,11 @@ router.post('/broadcast-announcement', authenticateUser, async (req, res) => {
 
   const supabase = getSupabase();
   if (!supabase) {
-    return res.status(500).json({ error: 'Database service unavailable.' });
+    return sendSafeApiError(res, new Error('Database service unavailable'), {
+      operation: 'notification',
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
   }
 
   try {
@@ -65,7 +89,11 @@ router.post('/broadcast-announcement', authenticateUser, async (req, res) => {
       .maybeSingle();
 
     if (!profile || (profile.role !== 'admin' && profile.role !== 'super_admin')) {
-      return res.status(403).json({ error: 'Forbidden: Admin access required to send broadcasts.' });
+      return res.status(403).json({
+        success: false,
+        error: CUSTOMER_MESSAGES.unauthorized,
+        message: CUSTOMER_MESSAGES.unauthorized,
+      });
     }
 
     // Fetch buyer user profiles
@@ -75,8 +103,10 @@ router.post('/broadcast-announcement', authenticateUser, async (req, res) => {
       .limit(1000);
 
     if (profilesErr) {
-      console.error('[Notification-Route] Error fetching profiles:', profilesErr);
-      return res.status(500).json({ error: 'Failed to retrieve recipient profiles.' });
+      return sendSafeApiError(res, profilesErr, {
+        operation: 'notification',
+        customerMessage: CUSTOMER_MESSAGES.general,
+      });
     }
 
     const recipients = profiles || [];
@@ -104,8 +134,10 @@ router.post('/broadcast-announcement', authenticateUser, async (req, res) => {
       totalSent: recipients.length
     });
   } catch (err: any) {
-    console.error('[Notification-Route] Broadcast error:', err);
-    return res.status(500).json({ error: 'Failed to send broadcast.', details: err.message });
+    return sendSafeApiError(res, err, {
+      operation: 'notification',
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
   }
 });
 

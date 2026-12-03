@@ -1,7 +1,8 @@
 import { OptimizedImage } from "../../../components/ui/OptimizedImage";
 import { useState, useEffect } from "react";
 import { useForm } from "react-hook-form";
-import { toast } from "sonner";
+import { notify } from "../../../lib/notify";
+import { notifyAppError, logClientDeveloperError } from "../../../lib/errorHandling";
 import { supabase } from "../../../lib/supabase";
 import { Loader2, Upload, Plus, Trash2, Eye, MonitorPlay } from "lucide-react";
 
@@ -41,7 +42,7 @@ export function HeroSectionManager() {
         ]);
       }
     } catch (error) {
-      console.error("Error fetching hero settings:", error);
+      logClientDeveloperError(error, { operation: "general" });
     } finally {
       setIsLoading(false);
     }
@@ -59,23 +60,25 @@ export function HeroSectionManager() {
         .single();
 
       if (existing) {
-        await supabase
+        const { error } = await supabase
           .from('settings')
           .update({ value: slides })
           .eq('id', existing.id);
+        if (error) throw error;
       } else {
-        await supabase
+        const { error } = await supabase
           .from('settings')
           .insert({
             group_name: 'storefront',
             key: 'hero_slides',
             value: slides
           });
+        if (error) throw error;
       }
       
-      toast.success("Hero section updated successfully. Changes are live.");
+      notify.success("Hero section updated successfully. Changes are live.");
     } catch (error: any) {
-      toast.error(error.message || "Failed to save settings");
+      notifyAppError(error, { operation: "general" });
     } finally {
       setIsSaving(false);
     }

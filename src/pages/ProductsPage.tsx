@@ -6,6 +6,7 @@ import { Search, ChevronDown, ChevronRight, LayoutGrid, List, SlidersHorizontal,
 import { cn } from "../lib/utils";
 import { ProductCard } from "../components/products/ProductCard";
 import { useTranslation } from "../context/LanguageContext";
+import { CUSTOMER_MESSAGES, logClientDeveloperError } from "../lib/errorHandling";
 
 const ITEMS_PER_PAGE = 20;
 
@@ -27,6 +28,7 @@ export default function ProductsPage() {
   const [products, setProducts] = useState<any[]>([]);
   const [totalProducts, setTotalProducts] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   
   // Metadata state
   const { data: metadata, isLoading: metadataLoading } = useQuery({
@@ -85,6 +87,7 @@ export default function ProductsPage() {
     if (metadataLoading) return;
     
     setLoading(true);
+    setLoadError(null);
     try {
       let q = supabase
         .from("products")
@@ -151,13 +154,15 @@ export default function ProductsPage() {
       const { data, count, error } = await q;
       
       if (error) {
-        console.error("Error fetching products:", error);
+        const norm = logClientDeveloperError(error, { operation: 'catalog_load' });
+        setLoadError(norm.isNetworkError ? CUSTOMER_MESSAGES.network : CUSTOMER_MESSAGES.catalogLoad);
       } else {
         setProducts(data || []);
         setTotalProducts(count || 0);
       }
     } catch (err) {
-      console.error("Error:", err);
+      const norm = logClientDeveloperError(err, { operation: 'catalog_load' });
+      setLoadError(norm.isNetworkError ? CUSTOMER_MESSAGES.network : CUSTOMER_MESSAGES.catalogLoad);
     } finally {
       setLoading(false);
     }
@@ -382,7 +387,18 @@ export default function ProductsPage() {
               </div>
             ) : null}
             
-            {products.length === 0 && !loading ? (
+            {loadError && !loading ? (
+              <div className="flex flex-col items-center justify-center py-20 bg-[#FFFDF8] rounded-[18px] border border-[#E5E7EB] shadow-sm text-center px-4">
+                <h2 className="text-[22px] font-bold text-[#3A2418] mb-2">Unable to load products</h2>
+                <p className="text-[#6B7280] max-w-md mx-auto mb-6">{loadError}</p>
+                <button
+                  onClick={fetchProducts}
+                  className="h-[46px] px-6 bg-[#C65A28] hover:bg-[#A0451C] text-white font-bold rounded-xl transition-colors"
+                >
+                  Try Again
+                </button>
+              </div>
+            ) : products.length === 0 && !loading ? (
               <div className="flex flex-col items-center justify-center py-20 bg-[#FFFDF8] rounded-[18px] border border-[#E5E7EB] shadow-sm text-center px-4">
                 <div className="w-24 h-24 bg-[#F8FAFC] rounded-full flex items-center justify-center mb-6">
                   <Search className="h-10 w-10 text-[#9CA3AF]" />

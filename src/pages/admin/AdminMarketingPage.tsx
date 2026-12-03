@@ -5,7 +5,8 @@ import { Megaphone, LayoutTemplate, MessageSquare, Ticket, BellRing, ArrowLeft, 
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { Label } from "../../components/ui/Label";
-import { toast } from "sonner";
+import { notify } from "../../lib/notify";
+import { logClientDeveloperError, notifyAppError, validateUploadFile } from "../../lib/errorHandling";
 import { supabase } from "../../lib/supabase";
 
 export default function AdminMarketingPage() {
@@ -25,34 +26,36 @@ export default function AdminMarketingPage() {
       const { data } = await supabase.from("banners").select("*").order('sort_order', { ascending: true });
       if (data) setBanners(data);
     } catch (e) {
-      console.error(e);
+      logClientDeveloperError(e, { operation: 'general' });
     }
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     try {
       if (!e.target.files || e.target.files.length === 0) return;
-      setIsUploading(true);
       const file = e.target.files[0];
+      const validation = validateUploadFile(file);
+      if (!validation.valid) {
+        notify.error(validation.error || "Please select a valid image file.");
+        return;
+      }
+      setIsUploading(true);
       const fileExt = file.name.split('.').pop();
       const fileName = `${Math.random()}.${fileExt}`;
       const filePath = `banners/${fileName}`;
 
-      let { error: uploadError } = await supabase.storage.from('products').upload(filePath, file);
+      const { error: uploadError } = await supabase.storage.from('products').upload(filePath, file);
 
       if (uploadError) {
-         // Fallback to local url for demo purposes if bucket doesn't exist
-         toast.error("Upload failed. Using a placeholder image.");
-         setNewBanner(prev => ({...prev, image_url: "https://images.unsplash.com/photo-1542838132-92c53300491e?w=1600&q=80"}));
-         setIsUploading(false);
-         return;
+        notifyAppError(uploadError, { operation: 'upload' });
+        return;
       }
 
       const { data } = supabase.storage.from('products').getPublicUrl(filePath);
       setNewBanner(prev => ({...prev, image_url: data.publicUrl}));
-      toast.success("Image uploaded!");
+      notify.success("Image uploaded!");
     } catch (error) {
-      toast.error("Upload failed");
+      notifyAppError(error, { operation: 'upload' });
     } finally {
       setIsUploading(false);
     }
@@ -60,7 +63,7 @@ export default function AdminMarketingPage() {
 
   const createBanner = async () => {
     if (!newBanner.title || !newBanner.image_url) {
-      toast.error("Title and image are required");
+      notify.error("Title and image are required.");
       return;
     }
     try {
@@ -68,25 +71,21 @@ export default function AdminMarketingPage() {
         { ...newBanner, is_active: true, sort_order: banners.length }
       ]);
       if (error) throw error;
-      toast.success("Banner created successfully!");
+      notify.success("Banner created successfully!");
       setNewBanner({ title: "", subtitle: "", cta_text: "", cta_link: "", image_url: "" });
     } catch (error: any) {
-      // If table doesn't exist, we just mock it for the demo
-      if (error.code === '42P01') {
-        toast.error("Banners table not found. Please create it in Supabase.");
-      } else {
-        toast.error(error.message || "Failed to create banner");
-      }
+      notifyAppError(error, { operation: 'general' });
     }
   };
 
   const deleteBanner = async (id: string) => {
     if (!confirm("Are you sure?")) return;
     try {
-      await supabase.from("banners").delete().eq("id", id);
-      toast.success("Banner deleted");
+      const { error } = await supabase.from("banners").delete().eq("id", id);
+      if (error) throw error;
+      notify.success("Banner deleted");
     } catch (error) {
-      toast.error("Failed to delete banner");
+      notifyAppError(error, { operation: 'general' });
     }
   };
 

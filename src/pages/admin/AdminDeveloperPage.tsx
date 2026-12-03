@@ -5,6 +5,7 @@ import UnconfirmedUsersWidget from "@/components/admin/dashboard/UnconfirmedUser
 import { useAuthStore } from "@/store/useAuthStore";
 import { Navigate } from "react-router-dom";
 import { runSupabaseAuthDiagnostics, AuthDiagnosticResult } from "@/utils/supabaseAuthDiagnostics";
+import { handleAppError } from "@/lib/errorHandling";
 
 export default function AdminDeveloperPage() {
   const { profile } = useAuthStore();
@@ -50,10 +51,19 @@ export default function AdminDeveloperPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: testEmail })
       });
-      const data = await res.json();
-      setTestResult(data);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) {
+        const normalized = handleAppError(new Error(data?.error || "Diagnostic email failed"), {
+          operation: "general",
+          httpStatus: res.status,
+        });
+        setTestResult({ success: false, error: normalized.customerMessage });
+      } else {
+        setTestResult(data);
+      }
     } catch (err: any) {
-      setTestResult({ success: false, error: err.message });
+      const normalized = handleAppError(err, { operation: "general" });
+      setTestResult({ success: false, error: normalized.customerMessage });
     } finally {
       setSendingTest(false);
     }

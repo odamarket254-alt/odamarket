@@ -10,7 +10,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/Ca
 import { Badge } from "../../components/ui/Badge";
 import { Input } from "../../components/ui/Input";
 import { Textarea } from "../../components/ui/Textarea";
-import { toast } from "sonner";
+import { notify } from "../../lib/notify";
+import { logClientDeveloperError, notifyAppError } from "../../lib/errorHandling";
 import { useAuthStore } from "../../store/useAuthStore";
 import { Link } from "react-router-dom";
 
@@ -58,8 +59,7 @@ export default function AdminSupportPage() {
       if (error && error.code !== '42P01') throw error;
       setTickets(data || []);
     } catch (error: any) {
-      console.error("Error fetching tickets:", error);
-      toast.error("Failed to load tickets");
+      notifyAppError(error, { operation: 'general' });
     } finally {
       setIsLoading(false);
     }
@@ -76,7 +76,7 @@ export default function AdminSupportPage() {
       if (error && error.code !== '42P01') throw error;
       setMessages(data || []);
     } catch (error) {
-      console.error("Error fetching messages:", error);
+      logClientDeveloperError(error, { operation: 'general' });
     }
   };
 
@@ -118,9 +118,9 @@ export default function AdminSupportPage() {
       }
       
       setReplyText("");
-      toast.success("Reply sent to customer");
+      notify.success("Reply sent to customer");
     } catch (err: any) {
-      toast.error("Failed to send reply. " + err.message);
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsReplying(false);
     }
@@ -134,8 +134,6 @@ export default function AdminSupportPage() {
         updated_at: new Date().toISOString() 
       };
       
-      // Removed resolved_at since column doesn't exist
-      
       const { error } = await supabase
         .from('support_tickets')
         .update(updateData)
@@ -147,9 +145,9 @@ export default function AdminSupportPage() {
         setSelectedTicket({ ...selectedTicket, ...updateData });
       }
       
-      toast.success(`Ticket marked as ${newStatus}`);
+      notify.success(`Ticket marked as ${newStatus}`);
     } catch (err: any) {
-      console.error("Support status update error:", err); toast.error(err.message || "Failed to update status");
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsUpdatingStatus(false);
     }

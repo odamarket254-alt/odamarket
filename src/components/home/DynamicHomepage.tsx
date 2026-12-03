@@ -6,6 +6,7 @@ import { HeroBannerSection } from './sections/HeroBannerSection';
 import { ProductGridSection } from './sections/ProductGridSection';
 import { CategoryGridSection } from './sections/CategoryGridSection';
 import { WholesaleSection } from './WholesaleSection';
+import { CUSTOMER_MESSAGES, handleAppError, logClientDeveloperError } from '../../lib/errorHandling';
 
 export const DynamicHomepage = () => {
   const [sections, setSections] = useState<HomepageSection[]>([]);
@@ -50,46 +51,27 @@ export const DynamicHomepage = () => {
       ]);
 
       if (sectionsRes.error && sectionsRes.error.code !== 'PGRST205') {
-        console.error('[Supabase Request Failed] homepage_sections:', {
-          message: sectionsRes.error.message,
-          code: sectionsRes.error.code,
-          details: sectionsRes.error.details,
-          hint: sectionsRes.error.hint
-        });
+        logClientDeveloperError(sectionsRes.error, { operation: 'catalog_load', extra: { query: 'homepage_sections' } });
         throw sectionsRes.error;
       }
 
       if (featuredProductsRes.error && featuredProductsRes.error.code !== 'PGRST205') {
-        console.error('[Supabase Request Failed] featured_products:', {
-          message: featuredProductsRes.error.message,
-          code: featuredProductsRes.error.code
-        });
+        logClientDeveloperError(featuredProductsRes.error, { operation: 'catalog_load', extra: { query: 'featured_products' } });
       }
 
       if (productsRes.error) {
-        console.error('[Supabase Request Failed] products:', {
-          message: productsRes.error.message,
-          code: productsRes.error.code,
-          details: productsRes.error.details,
-          hint: productsRes.error.hint
-        });
+        logClientDeveloperError(productsRes.error, { operation: 'catalog_load', extra: { query: 'products' } });
       } else if (productsRes.data) {
         setAllProducts(productsRes.data);
       }
 
       if (categoriesRes.error) {
-        console.error('[Supabase Request Failed] categories:', {
-          message: categoriesRes.error.message,
-          code: categoriesRes.error.code,
-          details: categoriesRes.error.details,
-          hint: categoriesRes.error.hint
-        });
+        logClientDeveloperError(categoriesRes.error, { operation: 'catalog_load', extra: { query: 'categories' } });
       } else if (categoriesRes.data) {
         setAllCategories(categoriesRes.data);
       }
 
       if (sectionsRes.error?.code === 'PGRST205' || !sectionsRes.data || sectionsRes.data.length === 0) {
-        // Fallback layout based on exact requirements
         setSections([
           { id: 'fallback-hero', type: 'hero_banner', name: 'Welcome', title: 'Welcome', is_active: true, sort_order: 1, settings: {}, subtitle: null, created_at: '', updated_at: '' },
           { id: 'fallback-categories', type: 'category_grid', name: 'Top Categories', title: 'Top Categories', is_active: true, sort_order: 2, settings: {}, subtitle: null, created_at: '', updated_at: '' },
@@ -113,8 +95,11 @@ export const DynamicHomepage = () => {
         setFeaturedProducts(featuredProductsRes.data as SectionProduct[]);
       }
     } catch (err: any) {
-      console.error('[Supabase Request Failed] fetchHomepageData error:', err);
-      setError(err.message || 'Failed to load homepage data');
+      const normalized = handleAppError(err, {
+        operation: 'catalog_load',
+        fallbackMessage: CUSTOMER_MESSAGES.catalogLoad,
+      });
+      setError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }

@@ -6,7 +6,8 @@ import { Card, CardContent } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { Badge } from "../../components/ui/Badge";
-import { toast } from "sonner";
+import { notify } from "../../lib/notify";
+import { logClientDeveloperError, notifyAppError } from "../../lib/errorHandling";
 
 interface SupportMessage {
   id: string;
@@ -45,7 +46,7 @@ export default function SupportMessagesPage() {
       
       setMessages(data || []);
     } catch (error) {
-      console.error("Error fetching support messages", error);
+      notifyAppError(error, { operation: 'general' });
     } finally {
       setIsLoading(false);
     }
@@ -65,8 +66,8 @@ export default function SupportMessagesPage() {
       setMessages(messages.map(msg => 
         msg.id === id ? { ...msg, status: 'read' } : msg
       ));
-    } catch(err) {
-      console.error("Error updating status", err);
+    } catch (err) {
+      logClientDeveloperError(err, { operation: 'general' });
     }
   };
 
@@ -85,10 +86,9 @@ export default function SupportMessagesPage() {
       if (selectedMessage?.id === id) {
         setSelectedMessage({ ...selectedMessage, status: 'resolved' });
       }
-      toast.success("Message marked as resolved");
-    } catch(err) {
-      console.error("Error resolving", err);
-      console.error("Support status update error:", err); toast.error(err.message || "Failed to update status");
+      notify.success("Message marked as resolved");
+    } catch (err) {
+      notifyAppError(err, { operation: 'general' });
     }
   };
 

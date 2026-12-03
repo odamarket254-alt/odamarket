@@ -10,7 +10,8 @@ import {
   LogOut, Check, X, Info, Sparkles
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { CUSTOMER_MESSAGES, logClientDeveloperError, notifyAppError, safeFetchJson } from '../../lib/errorHandling';
 import { useTranslation } from '../../context/LanguageContext';
 
 // Kenyan Counties List
@@ -231,19 +232,19 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
   const handleSavePersonal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) {
-      toast.error('You must be logged in to update your profile.');
+      notify.error('Please sign in to update your profile.');
       return;
     }
 
     if (!firstName.trim()) {
-      toast.error('First Name is required.');
+      notify.error('First Name is required.');
       return;
     }
 
     let formattedPhone = phone.trim();
     if (formattedPhone) {
       if (!isValidKenyanPhone(formattedPhone)) {
-        toast.error('Please enter a valid Kenyan phone number (e.g. 0712 345 678 or +254 712 345 678).');
+        notify.error('Please enter a valid Kenyan phone number (e.g. 0712 345 678 or +254 712 345 678).');
         return;
       }
       formattedPhone = formatKenyanPhone(formattedPhone);
@@ -281,7 +282,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
       });
 
       if (authError) {
-        console.warn('Notice updating user metadata:', authError);
+        logClientDeveloperError(authError, { operation: 'profile_update' });
       }
 
       // 3. Update auth store so changes reflect globally across headers and dashboard immediately
@@ -296,10 +297,9 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
       }
 
       setPhone(formattedPhone);
-      toast.success('Personal information updated successfully!');
+      notify.success('Personal information updated successfully!');
     } catch (err: any) {
-      console.error('Failed to update personal details:', err);
-      toast.error(err.message || 'Failed to update personal information');
+      notifyAppError(err, { operation: 'profile_update' });
     } finally {
       setIsSavingPersonal(false);
     }
@@ -408,27 +408,27 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
     if (!user) return;
 
     if (!addressForm.full_name.trim()) {
-      toast.error('Recipient full name is required.');
+      notify.error('Recipient full name is required.');
       return;
     }
 
     if (!addressForm.phone.trim()) {
-      toast.error('Contact phone number is required.');
+      notify.error('Contact phone number is required.');
       return;
     }
 
     if (!isValidKenyanPhone(addressForm.phone)) {
-      toast.error('Please enter a valid Kenyan phone number for delivery updates.');
+      notify.error('Please enter a valid Kenyan phone number for delivery updates.');
       return;
     }
 
     if (!addressForm.county.trim()) {
-      toast.error('County is required.');
+      notify.error('County is required.');
       return;
     }
 
     if (!addressForm.street_building.trim()) {
-      toast.error('Street / Building / House information is required.');
+      notify.error('Street / Building / House information is required.');
       return;
     }
 
@@ -463,7 +463,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
           .eq('user_id', user.id);
 
         if (error) throw error;
-        toast.success('Delivery address updated successfully!');
+        notify.success('Delivery address updated successfully!');
       } else {
         const { error } = await supabase
           .from('delivery_addresses')
@@ -480,15 +480,14 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
           }]);
 
         if (error) throw error;
-        toast.success('New delivery address added successfully!');
+        notify.success('New delivery address added successfully!');
       }
 
       setShowAddressModal(false);
       setEditingAddressId(null);
       await fetchAddresses();
     } catch (err: any) {
-      console.error('Error saving address:', err);
-      toast.error(err.message || 'Failed to save address.');
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsSavingAddress(false);
     }
@@ -509,11 +508,10 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
         .eq('user_id', user.id);
 
       if (error) throw error;
-      toast.success('Default delivery address updated.');
+      notify.success('Default delivery address updated.');
       await fetchAddresses();
     } catch (err: any) {
-      console.error('Failed to set default address:', err);
-      toast.error('Failed to update default address.');
+      notifyAppError(err, { operation: 'general' });
     }
   };
 
@@ -529,11 +527,10 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
         .eq('user_id', user.id);
 
       if (error) throw error;
-      toast.success('Address removed.');
+      notify.success('Address removed.');
       await fetchAddresses();
     } catch (err: any) {
-      console.error('Failed to delete address:', err);
-      toast.error('Failed to delete address.');
+      notifyAppError(err, { operation: 'general' });
     }
   };
 
@@ -669,12 +666,12 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
     if (!user) return;
 
     if (!mpesaForm.phone.trim()) {
-      toast.error('M-Pesa phone number is required.');
+      notify.error('M-Pesa phone number is required.');
       return;
     }
 
     if (!isValidKenyanPhone(mpesaForm.phone)) {
-      toast.error('Please enter a valid Safaricom/Kenyan mobile number.');
+      notify.error('Please enter a valid Safaricom/Kenyan mobile number.');
       return;
     }
 
@@ -691,7 +688,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
               .from('buyer_payment_methods')
               .update({ is_default: false })
               .eq('user_id', user.id);
-          } catch (e) {}
+          } catch {}
         }
 
         try {
@@ -706,7 +703,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
             .eq('id', editingPaymentMethod.id)
             .eq('user_id', user.id);
         } catch (dbErr) {
-          console.warn('Note updating buyer_payment_methods:', dbErr);
+          logClientDeveloperError(dbErr, { operation: 'general' });
         }
 
         const existing = (user.user_metadata?.saved_payment_methods as SavedPaymentMethod[]) || [];
@@ -726,7 +723,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
           data: { saved_payment_methods: updatedList }
         });
 
-        toast.success('M-Pesa details updated successfully!');
+        notify.success('M-Pesa details updated successfully!');
       } else {
         // Add new method
         const newMethod: SavedPaymentMethod = {
@@ -744,7 +741,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
               .from('buyer_payment_methods')
               .update({ is_default: false })
               .eq('user_id', user.id);
-          } catch (e) {}
+          } catch {}
         }
 
         try {
@@ -756,7 +753,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
             is_default: isDefault
           }]);
         } catch (dbErr) {
-          console.warn('Note persisting to buyer_payment_methods table (fallback to metadata):', dbErr);
+          logClientDeveloperError(dbErr, { operation: 'general' });
         }
 
         const existing = (user.user_metadata?.saved_payment_methods as SavedPaymentMethod[]) || [];
@@ -768,15 +765,14 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
           data: { saved_payment_methods: updatedList }
         });
 
-        toast.success('M-Pesa payment method saved successfully!');
+        notify.success('M-Pesa payment method saved successfully!');
       }
 
       setShowPaymentModal(false);
       setEditingPaymentMethod(null);
       await fetchPaymentMethods();
     } catch (err: any) {
-      console.error('Error saving M-Pesa payment method:', err);
-      toast.error(err.message || 'Failed to save payment method.');
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsSavingPayment(false);
     }
@@ -787,13 +783,13 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
     if (!user) return;
 
     if (!cardForm.cardholder_name.trim()) {
-      toast.error('Cardholder name is required.');
+      notify.error('Cardholder name is required.');
       return;
     }
 
     const cleanLast4 = cardForm.card_last4.replace(/\D/g, '');
     if (cleanLast4.length !== 4) {
-      toast.error('Please enter the last 4 digits of your card.');
+      notify.error('Please enter the last 4 digits of your card.');
       return;
     }
 
@@ -808,7 +804,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
               .from('buyer_payment_methods')
               .update({ is_default: false })
               .eq('user_id', user.id);
-          } catch (e) {}
+          } catch {}
         }
 
         try {
@@ -825,7 +821,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
             })
             .eq('id', editingPaymentMethod.id)
             .eq('user_id', user.id);
-        } catch (dbErr) {}
+        } catch {}
 
         const existing = (user.user_metadata?.saved_payment_methods as SavedPaymentMethod[]) || [];
         const updatedList = existing.map(pm => {
@@ -847,7 +843,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
           data: { saved_payment_methods: updatedList }
         });
 
-        toast.success('Card details updated successfully!');
+        notify.success('Card details updated successfully!');
       } else {
         const newMethod: SavedPaymentMethod = {
           id: `pm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
@@ -867,7 +863,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
               .from('buyer_payment_methods')
               .update({ is_default: false })
               .eq('user_id', user.id);
-          } catch (e) {}
+          } catch {}
         }
 
         try {
@@ -882,7 +878,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
             is_default: isDefault
           }]);
         } catch (dbErr) {
-          console.warn('Note inserting card to buyer_payment_methods:', dbErr);
+          logClientDeveloperError(dbErr, { operation: 'general' });
         }
 
         const existing = (user.user_metadata?.saved_payment_methods as SavedPaymentMethod[]) || [];
@@ -894,15 +890,14 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
           data: { saved_payment_methods: updatedList }
         });
 
-        toast.success('Payment card saved safely!');
+        notify.success('Payment card saved safely!');
       }
 
       setShowPaymentModal(false);
       setEditingPaymentMethod(null);
       await fetchPaymentMethods();
     } catch (err: any) {
-      console.error('Error saving card:', err);
-      toast.error(err.message || 'Failed to save card payment method.');
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsSavingPayment(false);
     }
@@ -922,7 +917,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
           .update({ is_default: true })
           .eq('id', id)
           .eq('user_id', user.id);
-      } catch (err) {}
+      } catch {}
 
       const currentList = paymentMethods.map(pm => ({
         ...pm,
@@ -934,10 +929,9 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
       });
 
       setPaymentMethods(currentList);
-      toast.success('Default payment method updated.');
+      notify.success('Default payment method updated.');
     } catch (err) {
-      console.error('Error setting default payment:', err);
-      toast.error('Failed to update default payment method.');
+      notifyAppError(err, { operation: 'general' });
     }
   };
 
@@ -956,7 +950,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
           .delete()
           .eq('id', id)
           .eq('user_id', user.id);
-      } catch (err) {}
+      } catch {}
 
       const filtered = paymentMethods.filter(pm => pm.id !== id);
       await supabase.auth.updateUser({
@@ -964,10 +958,9 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
       });
 
       setPaymentMethods(filtered);
-      toast.success('Payment method removed.');
+      notify.success('Payment method removed.');
     } catch (err) {
-      console.error('Error removing payment method:', err);
-      toast.error('Failed to remove payment method.');
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setPaymentToDelete(null);
     }
@@ -1053,10 +1046,9 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
         data: { notification_preferences: updated }
       });
 
-      toast.success('Notification preference updated.');
+      notify.success('Notification preference updated.');
     } catch (err) {
-      console.error('Error saving notification preference:', err);
-      toast.error('Failed to update notification settings.');
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsSavingNotifications(false);
     }
@@ -1134,7 +1126,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
 
     if (!user) {
       if (key === 'language') {
-        toast.success(value === 'sw' ? 'Lugha imebadilishwa kuwa Kiswahili' : 'Language updated to English');
+        notify.success(value === 'sw' ? 'Lugha imebadilishwa kuwa Kiswahili' : 'Language updated to English');
       }
       return;
     }
@@ -1151,7 +1143,7 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
             ...updated,
             updated_at: new Date().toISOString()
           });
-      } catch (err) {
+      } catch {
         // Fallback
       }
 
@@ -1161,13 +1153,12 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
       });
 
       if (key === 'language') {
-        toast.success(value === 'sw' ? 'Lugha imebadilishwa kuwa Kiswahili' : 'Language updated to English');
+        notify.success(value === 'sw' ? 'Lugha imebadilishwa kuwa Kiswahili' : 'Language updated to English');
       } else {
-        toast.success(t('settings.saved_success', 'Shopping preferences updated.'));
+        notify.success(t('settings.saved_success', 'Shopping preferences updated.'));
       }
     } catch (err) {
-      console.error('Error saving preference:', err);
-      toast.error(t('settings.save_error', 'Failed to save preference.'));
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsSavingPreferences(false);
     }
@@ -1189,17 +1180,17 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
     if (!user) return;
 
     if (!newPassword) {
-      toast.error('Please enter a new password.');
+      notify.error('Please enter a new password.');
       return;
     }
 
     if (newPassword.length < 6) {
-      toast.error('Password must be at least 6 characters long.');
+      notify.error('Password must be at least 6 characters long.');
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      toast.error('New password and confirmation do not match.');
+      notify.error('New password and confirmation do not match.');
       return;
     }
 
@@ -1211,12 +1202,11 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
 
       if (error) throw error;
 
-      toast.success('Your password has been updated securely!');
+      notify.success('Your password has been updated securely!');
       setNewPassword('');
       setConfirmPassword('');
     } catch (err: any) {
-      console.error('Password update error:', err);
-      toast.error(err.message || 'Failed to update password.');
+      notifyAppError(err, { operation: 'password_reset' });
     } finally {
       setIsUpdatingPassword(false);
     }
@@ -1227,17 +1217,16 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
     try {
       signOut();
       await supabase.auth.signOut({ scope: 'global' });
-      toast.success('Signed out of all sessions.');
+      notify.success('Signed out of all sessions.');
       window.location.href = '/login';
     } catch (err: any) {
-      console.error('Sign out error:', err);
-      toast.error('Failed to complete global sign-out.');
+      notifyAppError(err, { operation: 'session' });
     }
   };
 
   const handleDeactivateAccount = async () => {
     if (deleteConfirmationText.trim().toUpperCase() !== 'DEACTIVATE') {
-      toast.error('Please type DEACTIVATE to confirm.');
+      notify.error('Please type DEACTIVATE to confirm.');
       return;
     }
 
@@ -1247,29 +1236,24 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
       const token = sessionData?.session?.access_token;
 
       if (!token) {
-        throw new Error('No active session token found. Please log in again.');
+        notify.warning(CUSTOMER_MESSAGES.sessionExpired);
+        return;
       }
 
-      const res = await fetch('/api/auth/delete-own-account', {
+      await safeFetchJson('/api/auth/delete-own-account', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         }
-      });
+      }, { operation: 'profile_update' });
 
-      const resData = await res.json();
-      if (!res.ok) {
-        throw new Error(resData.error || 'Failed to deactivate account.');
-      }
-
-      toast.success('Your account has been deactivated safely.');
+      notify.success('Your account has been deactivated safely.');
       signOut();
       await supabase.auth.signOut().catch(() => {});
       window.location.href = '/';
     } catch (err: any) {
-      console.error('Error deactivating account:', err);
-      toast.error(err.message || 'Failed to deactivate account.');
+      notifyAppError(err, { operation: 'profile_update' });
     } finally {
       setIsDeactivatingAccount(false);
       setShowDeleteModal(false);

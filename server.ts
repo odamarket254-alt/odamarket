@@ -15,6 +15,8 @@ import webhookRoutes from "./routes/webhookRoutes.js";
 import debugRoutes from "./api/debugRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
 import rateLimit from "express-rate-limit";
+import { apiErrorMiddleware, sendSafeApiError } from "./routes/apiErrorHandler.js";
+import { CUSTOMER_MESSAGES } from "./src/lib/errorMapper.js";
 
 const allowedMimeTypes = ["image/jpeg", "image/png", "image/webp", "image/avif", "application/pdf", "image/svg+xml"];
 const allowedExtensions = /\.(jpg|jpeg|png|webp|avif|pdf|svg)$/i;
@@ -43,7 +45,7 @@ const apiLimiter = rateLimit({
   max: 100, // Limit each IP to 100 requests per `window` (here, per 15 minutes)
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: "Too many requests, please try again later." }
+  message: { success: false, error: CUSTOMER_MESSAGES.rateLimited, message: CUSTOMER_MESSAGES.rateLimited }
 });
 
 const authLimiter = rateLimit({
@@ -51,7 +53,7 @@ const authLimiter = rateLimit({
   max: 100, // Increased limit to unblock users
   standardHeaders: true,
   legacyHeaders: false,
-  message: { success: false, error: "Too many authentication attempts, please try again later." }
+  message: { success: false, error: CUSTOMER_MESSAGES.rateLimited, message: CUSTOMER_MESSAGES.rateLimited }
 });
 
 // Initialize Google Cloud Storage client lazily
@@ -128,8 +130,10 @@ async function startServer() {
 
       res.status(200).json({ success: true, message: "Notification sent successfully." });
     } catch (error) {
-      console.error("Failed to send notification:", error);
-      res.status(500).json({ error: "Failed to send notification." });
+      return sendSafeApiError(res, error, {
+        operation: "notification",
+        customerMessage: CUSTOMER_MESSAGES.general,
+      });
     }
   });
 
@@ -140,12 +144,20 @@ async function startServer() {
       const bucketName = process.env.GOOGLE_CLOUD_BUCKET_NAME;
 
       if (!gcs || !bucketName) {
-        return res.status(500).json({ error: "Google Cloud Storage is not fully configured." });
+        return sendSafeApiError(res, new Error("Google Cloud Storage is not fully configured."), {
+          operation: "upload",
+          httpStatus: 500,
+          customerMessage: CUSTOMER_MESSAGES.uploadFailure,
+        });
       }
 
       const { fileName, contentType } = req.body;
       if (!fileName || !contentType) {
-        return res.status(400).json({ error: "fileName and contentType are required" });
+        return res.status(400).json({
+          success: false,
+          error: CUSTOMER_MESSAGES.validation,
+          message: CUSTOMER_MESSAGES.validation,
+        });
       }
 
       // Prepend timestamp to ensure unique filename
@@ -166,8 +178,10 @@ async function startServer() {
 
       res.status(200).json({ signedUrl: url, publicUrl, fileName: uniqueFileName });
     } catch (error) {
-      console.error("Signed URL generation failed:", error);
-      res.status(500).json({ error: "Failed to generate signed URL" });
+      return sendSafeApiError(res, error, {
+        operation: "upload",
+        customerMessage: CUSTOMER_MESSAGES.uploadFailure,
+      });
     }
   });
 
@@ -179,11 +193,19 @@ async function startServer() {
 
       if (!gcs || !bucketName) {
         if (req.file && req.file.path) fsModule.unlink(req.file.path, () => {});
-        return res.status(500).json({ error: "Google Cloud Storage is not fully configured." });
+        return sendSafeApiError(res, new Error("Google Cloud Storage is not fully configured."), {
+          operation: "upload",
+          httpStatus: 500,
+          customerMessage: CUSTOMER_MESSAGES.uploadFailure,
+        });
       }
 
       if (!req.file) {
-        return res.status(400).json({ error: "No file uploaded." });
+        return res.status(400).json({
+          success: false,
+          error: "Please choose a file to upload.",
+          message: "Please choose a file to upload.",
+        });
       }
 
       const bucket = gcs.bucket(bucketName);
@@ -198,8 +220,10 @@ async function startServer() {
 
       stream.on("error", (err) => {
         if (req.file && req.file.path) fsModule.unlink(req.file.path, () => {});
-        console.error("GCS Upload Error:", err);
-        res.status(500).json({ error: "Failed to upload to Google Cloud Storage" });
+        return sendSafeApiError(res, err, {
+          operation: "upload",
+          customerMessage: CUSTOMER_MESSAGES.uploadFailure,
+        });
       });
 
       stream.on("finish", () => {
@@ -212,8 +236,10 @@ async function startServer() {
       readStream.pipe(stream);
     } catch (error) {
       if (req.file && req.file.path) fsModule.unlink(req.file.path, () => {});
-      console.error("Upload proxy error:", error);
-      res.status(500).json({ error: "Upload process failed" });
+      return sendSafeApiError(res, error, {
+        operation: "upload",
+        customerMessage: CUSTOMER_MESSAGES.uploadFailure,
+      });
     }
   });
 
@@ -253,20 +279,27 @@ async function startServer() {
     });
   }
 
-  // Global Error Handler for API routes to prevent HTML responses
+  // Global Error Handler for API routes to prevent HTML responses or raw leaks
   app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (err instanceof multer.MulterError) {
-      return res.status(400).json({ error: err.message });
+      const isTooLarge = err.code === "LIMIT_FILE_SIZE";
+      return sendSafeApiError(res, err, {
+        operation: "upload",
+        httpStatus: isTooLarge ? 413 : 400,
+        customerMessage: isTooLarge ? CUSTOMER_MESSAGES.uploadTooLarge : CUSTOMER_MESSAGES.uploadFailure,
+      });
     }
-    if (err.message && err.message.includes("Invalid file type")) {
-      return res.status(400).json({ error: err.message });
+    if (err?.message && err.message.includes("Invalid file type")) {
+      return sendSafeApiError(res, err, {
+        operation: "upload",
+        httpStatus: 400,
+        customerMessage: CUSTOMER_MESSAGES.uploadInvalidType,
+      });
     }
     if (req.originalUrl.startsWith("/api")) {
-      console.error("API Error:", err);
-      res.status(err.status || 500).json({ error: err.message || "Internal Server Error" });
-    } else {
-      next(err);
+      return apiErrorMiddleware(err, req, res, next);
     }
+    return next(err);
   });
 
   app.listen(PORT, "0.0.0.0", () => {

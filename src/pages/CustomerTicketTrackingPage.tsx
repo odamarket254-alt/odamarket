@@ -4,7 +4,8 @@ import { Search, ArrowRight, Ticket, AlertCircle, Clock, CheckCircle2 } from "lu
 import { Input } from "../components/ui/Input";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
+import { CUSTOMER_MESSAGES, handleAppError } from "../lib/errorHandling";
 
 export default function CustomerTicketTrackingPage() {
   const [ticketNumber, setTicketNumber] = useState("");
@@ -12,6 +13,7 @@ export default function CustomerTicketTrackingPage() {
   const { user } = useAuthStore();
   const [myTickets, setMyTickets] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (user) {
@@ -21,6 +23,7 @@ export default function CustomerTicketTrackingPage() {
 
   const fetchMyTickets = async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const { data, error } = await supabase
         .from('support_tickets')
@@ -34,7 +37,11 @@ export default function CustomerTicketTrackingPage() {
         setMyTickets(data || []);
       }
     } catch (err: any) {
-      console.error('Error fetching tickets:', err);
+      const normalized = handleAppError(err, {
+        operation: 'support',
+        fallbackMessage: "We couldn't load your support tickets right now.",
+      });
+      setLoadError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }
@@ -43,7 +50,7 @@ export default function CustomerTicketTrackingPage() {
   const handleTrack = (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) {
-      toast.error("Please log in to track your support ticket.");
+      notify.warning("Please sign in to track your support ticket.");
       navigate("/login");
       return;
     }
@@ -94,6 +101,17 @@ export default function CustomerTicketTrackingPage() {
             
             {isLoading ? (
               <div className="text-center py-8 text-[#8B857D]">Loading your tickets...</div>
+            ) : loadError ? (
+              <div className="text-center py-10 border border-rose-200 rounded-xl bg-rose-50/50 px-4">
+                <AlertCircle className="w-10 h-10 text-rose-500 mx-auto mb-3" />
+                <p className="text-[#3A2418] font-medium mb-4">{loadError}</p>
+                <button
+                  onClick={fetchMyTickets}
+                  className="bg-[#C65A28] text-white px-5 py-2 rounded-lg text-sm font-bold hover:bg-[#b04f23] transition-colors"
+                >
+                  Try Again
+                </button>
+              </div>
             ) : myTickets.length > 0 ? (
               <div className="space-y-4">
                 {myTickets.map((ticket) => (

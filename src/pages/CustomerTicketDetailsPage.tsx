@@ -3,7 +3,8 @@ import { useParams, Link } from "react-router-dom";
 import { ArrowLeft, Clock, MessageCircle, FileText, Send, User, AlertCircle, CheckCircle } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
+import { CUSTOMER_MESSAGES, handleAppError, logClientDeveloperError, notifyAppError } from "../lib/errorHandling";
 import { format } from "date-fns";
 import { Textarea } from "../components/ui/Textarea";
 
@@ -53,6 +54,7 @@ export default function CustomerTicketDetailsPage() {
 
   const fetchTicket = async () => {
     setLoading(true);
+    setError("");
     try {
       // 1. Fetch ticket by ticket_number
       const { data: ticketData, error: ticketError } = await supabase
@@ -60,14 +62,15 @@ export default function CustomerTicketDetailsPage() {
         .select('*')
         .eq('ticket_number', id)
         .single();
-        
+
       if (ticketError) {
         if (ticketError.code === 'PGRST116') {
-          throw new Error("Ticket not found. Please check the ticket number.");
+          setError("Ticket not found. Please check your ticket number and try again.");
+          return;
         }
         throw ticketError;
       }
-      
+
       setTicket(ticketData);
 
       // 2. Fetch messages
@@ -77,15 +80,19 @@ export default function CustomerTicketDetailsPage() {
           .select('*')
           .eq('ticket_id', ticketData.id)
           .order('created_at', { ascending: true });
-          
+
         if (msgError && msgError.code !== '42P01') {
-          console.error(msgError);
+          logClientDeveloperError(msgError, { operation: 'support', extra: { ticketId: ticketData.id } });
         } else if (messagesData) {
           setMessages(messagesData);
         }
       }
     } catch (err: any) {
-      setError(err.message || "Failed to load ticket.");
+      const normalized = handleAppError(err, {
+        operation: 'support',
+        fallbackMessage: "We couldn't load this support ticket right now.",
+      });
+      setError(normalized.customerMessage);
     } finally {
       setLoading(false);
     }
@@ -94,10 +101,15 @@ export default function CustomerTicketDetailsPage() {
   const handleReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!replyText.trim() || !ticket) return;
-    
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
     setIsReplying(true);
     try {
-      const { error } = await supabase.from('support_ticket_messages').insert([
+      const { error: insertError } = await supabase.from('support_ticket_messages').insert([
         {
           ticket_id: ticket.id,
           sender_id: user?.id || null,
@@ -105,25 +117,31 @@ export default function CustomerTicketDetailsPage() {
           message: replyText.trim()
         }
       ]);
-      
-      if (error) throw error;
-      
+
+      if (insertError) throw insertError;
+
       // Update ticket status to Open if it was waiting
-      if (ticket.status === 'Waiting for Customer' || ticket.status === 'Resolved') {
-        await supabase.from('support_tickets')
-          .update({ status: 'Open', updated_at: new Date().toISOString() })
-          .eq('id', ticket.id);
-      } else {
-        await supabase.from('support_tickets')
-          .update({ updated_at: new Date().toISOString() })
-          .eq('id', ticket.id);
+      const statusPayload =
+        ticket.status === 'Waiting for Customer' || ticket.status === 'Resolved'
+          ? { status: 'Open', updated_at: new Date().toISOString() }
+          : { updated_at: new Date().toISOString() };
+
+      const { error: updateError } = await supabase
+        .from('support_tickets')
+        .update(statusPayload)
+        .eq('id', ticket.id);
+
+      if (updateError) {
+        logClientDeveloperError(updateError, { operation: 'support', extra: { ticketId: ticket.id } });
       }
-      
+
       setReplyText("");
-      toast.success("Reply sent successfully.");
-      // Realtime subscription will add it to the UI
+      notify.success("Reply sent successfully.");
     } catch (err: any) {
-      toast.error("Failed to send reply. " + err.message);
+      notifyAppError(err, {
+        operation: 'support',
+        fallbackMessage: "We couldn't send your reply. Please try again.",
+      });
     } finally {
       setIsReplying(false);
     }

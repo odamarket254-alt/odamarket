@@ -7,6 +7,7 @@ import { Flame, ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useRef } from 'react';
 import { cn } from '../../../lib/utils';
 import { useTranslation } from '../../../context/LanguageContext';
+import { logClientDeveloperError } from '../../../lib/errorHandling';
 
 interface ProductGridSectionProps {
   section: HomepageSection;
@@ -205,12 +206,6 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
       const { data, error } = await query;
       
       if (error) {
-        console.error(`[Supabase Request Failed] ProductGridSection (${section.type || section.title}):`, {
-          message: error.message,
-          code: error.code,
-          details: error.details,
-          hint: error.hint
-        });
         throw error;
       }
 
@@ -228,7 +223,10 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
         }
       }
       } catch (err) { 
-        console.error(`[Supabase Request Failed] ProductGridSection (${section.type || section.title}) catch error:`, err); 
+        logClientDeveloperError(err, {
+          operation: 'catalog_load',
+          extra: { component: 'ProductGridSection', sectionType: section.type || section.title },
+        });
       } finally {
         setIsLoading(false);
       }

@@ -3,7 +3,7 @@ import { Plus, Heart } from "lucide-react";
 import { useCartStore } from "../../store/useCartStore";
 import { useWishlistStore } from "../../store/useWishlistStore";
 import { useAuthStore } from "../../store/useAuthStore";
-import { toast } from "sonner";
+import { notify } from "../../lib/notify";
 import { cn } from "../../lib/utils";
 import { OptimizedImage } from "../ui/OptimizedImage";
 import { useTranslation } from "../../context/LanguageContext";
@@ -25,14 +25,14 @@ export const ProductCard = ({ product, index, viewMode = "grid" }: { product: an
       image_url: product.image_url || "https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&q=80",
       seller_id: product.seller_id,
     }, product.wholesale_min_qty || 1);
-    toast.success(t('product.added', "Added to cart"));
+    notify.success(t('product.added', "Added to cart"));
   };
 
   const handleWishlist = (e: any) => {
     e.preventDefault();
     e.stopPropagation();
     if (!user) {
-      toast.error(t('common.error', "Please login to manage your wishlist"));
+      notify.warning("Please sign in to manage your wishlist.");
       return;
     }
     toggleWishlist(user.id, product.id);

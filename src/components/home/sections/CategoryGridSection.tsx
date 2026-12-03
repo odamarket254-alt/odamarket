@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { OptimizedImage } from "../../ui/OptimizedImage";
 import { Layers, ArrowRight } from 'lucide-react';
 import { useTranslation } from '../../../context/LanguageContext';
+import { logClientDeveloperError } from '../../../lib/errorHandling';
 
 interface CategoryGridSectionProps {
   section: HomepageSection;
@@ -48,12 +49,6 @@ export const CategoryGridSection = ({ section, categories: initialCategories, pr
           .limit(8);
 
         if (error) {
-          console.error("[Supabase Request Failed] CategoryGridSection:", {
-            message: error.message,
-            code: error.code,
-            details: error.details,
-            hint: error.hint
-          });
           throw error;
         }
 
@@ -85,7 +80,7 @@ export const CategoryGridSection = ({ section, categories: initialCategories, pr
           })));
         }
       } catch (err) {
-        console.error("[Supabase Request Failed] CategoryGridSection fetch error:", err);
+        logClientDeveloperError(err, { operation: 'catalog_load', extra: { component: 'CategoryGridSection' } });
       } finally {
         setIsLoading(false);
       }

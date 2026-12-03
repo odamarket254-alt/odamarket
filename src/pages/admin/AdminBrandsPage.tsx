@@ -9,7 +9,8 @@ import {
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Badge } from '../../components/ui/Badge';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { notifyAppError } from '../../lib/errorHandling';
 import { cn } from '../../lib/utils';
 import { Brand } from '../../types/brand';
 import { getBrands, deleteBrand, updateBrand } from '../../lib/api/brands';
@@ -30,10 +31,10 @@ export default function AdminBrandsPage() {
     mutationFn: deleteBrand,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['brands'] });
-      toast.success('Brand deleted successfully');
+      notify.success('Brand deleted successfully');
     },
     onError: (error: any) => {
-      toast.error(error.message || 'Failed to delete brand');
+      notifyAppError(error, { operation: 'general' });
     }
   });
 

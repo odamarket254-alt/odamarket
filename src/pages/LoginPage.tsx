@@ -6,7 +6,8 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuthStore, loadStoredPendingOtpChallenge } from "../store/useAuthStore";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
+import { CUSTOMER_MESSAGES, handleAppError, notifyAppError, safeFetchJson } from "../lib/errorHandling";
 import { motion } from "motion/react";
 import {
   Mail,
@@ -49,12 +50,19 @@ export default function LoginPage() {
 
   const searchParams = new URLSearchParams(location.search);
   const isEmailConfirmed = searchParams.get("confirmed") === "true";
+  const isSessionExpired = searchParams.get("expired") === "true";
 
   useEffect(() => {
     if (isEmailConfirmed) {
-      toast.success("Your email has been confirmed! You can now log in.");
+      notify.success("Your email has been confirmed! You can now sign in.");
     }
   }, [isEmailConfirmed]);
+
+  useEffect(() => {
+    if (isSessionExpired) {
+      notify.warning(CUSTOMER_MESSAGES.sessionExpired, { id: "session-expired" });
+    }
+  }, [isSessionExpired]);
 
   const rawFromState = (location.state as any)?.from;
   const candidateRedirect = rawFromState?.pathname
@@ -116,6 +124,11 @@ export default function LoginPage() {
   });
 
   const onSubmit = async (data: LoginFormValues) => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
     setIsLoading(true);
     setOtpError(null);
     try {
@@ -124,20 +137,23 @@ export default function LoginPage() {
       setUser(null);
       setProfile(null);
 
-      const response = await fetch("/api/auth/login-initiate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          emailOrPhone: data.emailOrPhone.trim(),
-          password: data.password,
-          supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
-          supabaseAnonKey: import.meta.env.VITE_SUPABASE_ANON_KEY,
-        }),
-      });
+      const resData = await safeFetchJson<any>(
+        "/api/auth/login-initiate",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            emailOrPhone: data.emailOrPhone.trim(),
+            password: data.password,
+            supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
+            supabaseAnonKey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+          }),
+        },
+        { operation: "login" }
+      );
 
-      const resData = await response.json().catch(() => null);
-      if (!response.ok || !resData?.success) {
-        throw new Error(resData?.error || "Failed to sign in. Please check your credentials.");
+      if (!resData?.success) {
+        throw new Error(resData?.error || CUSTOMER_MESSAGES.login);
       }
 
       const now = Date.now();
@@ -154,15 +170,19 @@ export default function LoginPage() {
         redirectTo: from,
       });
 
-      toast.success(`A 6-digit verification code has been sent to ${resData.maskedEmail || resData.email}`);
+      notify.success(`A 6-digit verification code has been sent to ${resData.maskedEmail || resData.email}`);
       setTimeout(() => {
         otpInputRefs.current[0]?.focus();
       }, 100);
     } catch (error: any) {
-      if (error.message?.includes("Email not confirmed")) {
-        toast.error("Please confirm your email before signing in. Check your inbox for the confirmation link.");
+      const rawMsg = String(error?.payload?.error || error?.message || "");
+      if (rawMsg.toLowerCase().includes("email not confirmed") || rawMsg.toLowerCase().includes("confirm your email")) {
+        notify.warning("Please confirm your email before signing in. Check your inbox for the confirmation link.");
       } else {
-        toast.error(error.message || "Failed to sign in. Please check your credentials.");
+        notifyAppError(error, {
+          operation: "login",
+          fallbackMessage: CUSTOMER_MESSAGES.login,
+        });
       }
     } finally {
       setIsLoading(false);
@@ -235,6 +255,12 @@ export default function LoginPage() {
       return;
     }
 
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setOtpError(CUSTOMER_MESSAGES.network);
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
     setIsLoading(true);
     setOtpError(null);
     try {
@@ -254,9 +280,12 @@ export default function LoginPage() {
         if (resData?.locked) {
           setOtpDigits(["", "", "", "", "", ""]);
         }
-        const errMsg = resData?.error || "Invalid verification code. Please try again.";
-        setOtpError(errMsg);
-        toast.error(errMsg);
+        const normalized = handleAppError(
+          { message: resData?.error || "Invalid verification code. Please try again.", status: response.status, code: resData?.errorCode },
+          { operation: "otp", fallbackMessage: "Invalid verification code. Please try again." }
+        );
+        setOtpError(normalized.customerMessage);
+        notify.error(normalized.customerMessage);
         return;
       }
 
@@ -293,12 +322,14 @@ export default function LoginPage() {
         }
       }
 
-      toast.success("Welcome back to ODA Market!");
+      notify.success("Welcome back to ODA Market!");
       navigate(targetRedirect, { replace: true });
     } catch (err: any) {
-      const msg = err?.message || "Failed to verify code. Please try again.";
-      setOtpError(msg);
-      toast.error(msg);
+      const normalized = notifyAppError(err, {
+        operation: "otp",
+        fallbackMessage: "We couldn't verify your code. Please try again.",
+      });
+      setOtpError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }
@@ -306,6 +337,11 @@ export default function LoginPage() {
 
   const handleResendOtp = async () => {
     if (!pendingOtpChallenge || resendCooldown > 0 || isResendingOtp) return;
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
 
     setIsResendingOtp(true);
     setOtpError(null);
@@ -325,7 +361,7 @@ export default function LoginPage() {
         if (resData?.expired) {
           setPendingOtpChallenge(null);
         }
-        throw new Error(resData?.error || "Failed to resend verification code.");
+        throw new Error(resData?.error || "We couldn't resend your verification code. Please try again.");
       }
 
       const now = Date.now();
@@ -337,14 +373,16 @@ export default function LoginPage() {
         resendAvailableAt: now + cooldownSec * 1000,
       });
 
-      toast.success("A new 6-digit verification code has been sent to your email.");
+      notify.success("A new 6-digit verification code has been sent to your email.");
       setTimeout(() => {
         otpInputRefs.current[0]?.focus();
       }, 100);
     } catch (err: any) {
-      const msg = err?.message || "Failed to resend verification code.";
-      setOtpError(msg);
-      toast.error(msg);
+      const normalized = notifyAppError(err, {
+        operation: "otp",
+        fallbackMessage: "We couldn't resend your verification code. Please try again.",
+      });
+      setOtpError(normalized.customerMessage);
     } finally {
       setIsResendingOtp(false);
     }
@@ -374,6 +412,10 @@ export default function LoginPage() {
   };
 
   const handleGoogleLogin = async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
     try {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
@@ -383,7 +425,10 @@ export default function LoginPage() {
       });
       if (error) throw error;
     } catch (error: any) {
-      toast.error(error.message || "Failed to sign in with Google.");
+      notifyAppError(error, {
+        operation: "login",
+        fallbackMessage: CUSTOMER_MESSAGES.login,
+      });
     }
   };
 
@@ -577,7 +622,17 @@ export default function LoginPage() {
                 <CheckCircle2 className="w-5 h-5 text-green-600 shrink-0 mt-0.5" />
                 <div>
                   <h4 className="text-sm font-bold text-green-900">Email Verified!</h4>
-                  <p className="text-xs text-green-700 mt-0.5">Your email address has been confirmed. You can now log in below.</p>
+                  <p className="text-xs text-green-700 mt-0.5">Your email address has been confirmed. You can now sign in below.</p>
+                </div>
+              </div>
+            )}
+
+            {isSessionExpired && (
+              <div className="mb-6 p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-3 text-left">
+                <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="text-sm font-bold text-amber-900">Session Expired</h4>
+                  <p className="text-xs text-amber-800 mt-0.5">{CUSTOMER_MESSAGES.sessionExpired}</p>
                 </div>
               </div>
             )}

@@ -3,7 +3,8 @@ import { StarHalf, CheckCircle, XCircle, Search, Trash2 } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { supabase } from "../../lib/supabase";
-import { toast } from "sonner";
+import { notify } from "../../lib/notify";
+import { logClientDeveloperError, notifyAppError } from "../../lib/errorHandling";
 
 export default function AdminReviewsPage() {
   const [reviews, setReviews] = useState<any[]>([]);
@@ -25,11 +26,12 @@ export default function AdminReviewsPage() {
         .select('*, buyer:profiles!user_id(first_name, last_name), product:products(name)')
         .order('created_at', { ascending: false });
         
+      if (error) throw error;
       if (data) {
         setReviews(data);
       }
     } catch (e) {
-      console.log(e);
+      logClientDeveloperError(e, { operation: 'general' });
     } finally {
       setLoading(false);
     }
@@ -39,14 +41,9 @@ export default function AdminReviewsPage() {
     try {
       const { error } = await supabase.from('reviews').update({ is_approved: status === 'approved' }).eq('id', id);
       if (error) throw error;
-      toast.success(`Review ${status}`);
+      notify.success(`Review ${status}`);
     } catch (error: any) {
-      // Mock if table is missing
-      if (error.code === '42P01') {
-        toast.error("Reviews table not found in database.");
-      } else {
-        toast.error("Failed to update review.");
-      }
+      notifyAppError(error, { operation: 'general' });
     }
   };
 
@@ -73,7 +70,7 @@ export default function AdminReviewsPage() {
         <div className="space-y-4">
            {reviews.length === 0 && !loading && (
               <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-border/50 rounded-xl">
-                 No reviews found. (Or table missing).
+                 No reviews found.
               </div>
            )}
            {loading && reviews.length === 0 && (

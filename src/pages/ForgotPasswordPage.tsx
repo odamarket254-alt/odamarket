@@ -4,7 +4,8 @@ import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link } from "react-router-dom";
 import { supabase } from "../lib/supabase";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
+import { CUSTOMER_MESSAGES, notifyAppError } from "../lib/errorHandling";
 import { ArrowLeft, Mail, ArrowRight, ShieldCheck, CheckCircle2 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { cn } from "../lib/utils";
@@ -28,6 +29,11 @@ export default function ForgotPasswordPage() {
   });
 
   const onSubmit = async (data: ForgotPasswordFormValues) => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
     setIsLoading(true);
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(data.email, {
@@ -35,11 +41,14 @@ export default function ForgotPasswordPage() {
       });
 
       if (error) throw error;
-      
+
       setIsSent(true);
-      toast.success("Password reset instructions sent!");
+      notify.success("Password reset instructions sent!");
     } catch (error: any) {
-      toast.error(error.message || "Failed to send reset email");
+      notifyAppError(error, {
+        operation: "password_reset",
+        fallbackMessage: "We couldn't send password reset instructions right now. Please try again.",
+      });
     } finally {
       setIsLoading(false);
     }

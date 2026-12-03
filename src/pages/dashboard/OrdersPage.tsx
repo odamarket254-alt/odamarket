@@ -7,13 +7,15 @@ import { Package, Star, X, Search, ExternalLink, RefreshCcw, Download, Clock, Tr
 import { Link } from "react-router-dom";
 import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
-import { toast } from "sonner";
+import { notify } from "../../lib/notify";
+import { CUSTOMER_MESSAGES, handleAppError, logClientDeveloperError, notifyAppError } from "../../lib/errorHandling";
 import { generateInvoice } from "../../utils/generateInvoice";
 
 export default function OrdersPage() {
   const { user } = useAuthStore();
   const [orders, setOrders] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [downloadingOrderId, setDownloadingOrderId] = useState<string | null>(null);
   const { addItem } = useCartStore();
@@ -58,8 +60,13 @@ export default function OrdersPage() {
   const fetchOrders = async () => {
     if (!user) return;
     setIsLoading(true);
+    setLoadError(null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setLoadError(CUSTOMER_MESSAGES.network);
+      setIsLoading(false);
+      return;
+    }
     try {
-      // Check if orders table exists, if so fetch from it
       const { data, error } = await supabase
         .from("orders")
         .select("*")
@@ -67,12 +74,14 @@ export default function OrdersPage() {
         .order("created_at", { ascending: false });
         
       if (error) {
-        console.error("Error fetching orders:", error);
+        const normalized = handleAppError(error, { operation: 'order_load' });
+        setLoadError(normalized.customerMessage);
       } else if (data) {
         setOrders(data);
       }
     } catch (err) {
-      console.error(err);
+      const normalized = handleAppError(err, { operation: 'order_load' });
+      setLoadError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }
@@ -81,8 +90,12 @@ export default function OrdersPage() {
   
   
   const handleBuyAgain = async (order: any) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
     setBuyingAgainId(order.id);
-    toast.loading("Adding items to cart...", { id: 'buy-again' });
+    notify.loading("Adding items to cart...", { id: 'buy-again' });
     try {
       const { data: items, error } = await supabase
         .from('order_items')
@@ -100,14 +113,13 @@ export default function OrdersPage() {
             image_url: item.product_image || ""
           }, item.quantity || 1);
         });
-        toast.success("Items added to your cart!", { id: 'buy-again' });
+        notify.success("Items added to your cart!", { id: 'buy-again' });
         navigate('/cart');
       } else {
-         toast.error("No items found to buy again.", { id: 'buy-again' });
+         notify.error("No items found to buy again.", { id: 'buy-again' });
       }
     } catch (err) {
-      console.error(err);
-      toast.error("Failed to add items to cart", { id: 'buy-again' });
+      notifyAppError(err, { operation: 'order_load', orderId: order.id, toastId: 'buy-again' });
     } finally {
       setBuyingAgainId(null);
     }
@@ -125,7 +137,7 @@ export default function OrdersPage() {
       if (error) throw error;
       setRatingItems(data || []);
     } catch (err) {
-      toast.error("Failed to load items");
+      notifyAppError(err, { operation: 'order_load', orderId: order.id });
       setRatingOrder(null);
     } finally {
       setIsLoadingRatingItems(false);
@@ -151,7 +163,7 @@ export default function OrdersPage() {
     }));
 
     if (reviewsToSubmit.length === 0) {
-      toast.error("Please provide at least one rating to submit.");
+      notify.error("Please provide at least one rating to submit.");
       return;
     }
 
@@ -159,14 +171,14 @@ export default function OrdersPage() {
     try {
       const { error } = await supabase.from('reviews').insert(reviewsToSubmit);
       if (error) throw error;
-      toast.success("Thank you for your reviews!");
+      notify.success("Thank you for your reviews!");
       setRatingOrder(null);
     } catch (err: any) {
-      console.error(err);
-      if (err.code === '23503') {
-        toast.error("One of the products no longer exists in our catalog.");
+      logClientDeveloperError(err, { operation: 'general', orderId: ratingOrder?.id });
+      if (err?.code === '23503') {
+        notify.error("One of the products is no longer available in our catalog.");
       } else {
-        toast.error("Failed to submit reviews. Please try again.");
+        notifyAppError(err, { operation: 'general', orderId: ratingOrder?.id });
       }
     } finally {
       setIsSubmittingRatings(false);
@@ -175,18 +187,16 @@ export default function OrdersPage() {
 
   const handleDownloadInvoice = async (order: any) => {
     setDownloadingOrderId(order.id);
-    toast.loading("Generating invoice...");
+    notify.loading("Generating invoice...", { id: 'invoice-dl' });
     try {
       const success = await generateInvoice(order);
-      toast.dismiss();
       if (success) {
-        toast.success("Invoice downloaded successfully!");
+        notify.success("Invoice downloaded successfully!", { id: 'invoice-dl' });
       } else {
-        toast.error("Failed to generate invoice. Please try again.");
+        notify.error("We couldn't generate your invoice. Please try again.", { id: 'invoice-dl' });
       }
     } catch (err) {
-      toast.dismiss();
-      toast.error("Failed to generate invoice");
+      notifyAppError(err, { operation: 'general', orderId: order.id, toastId: 'invoice-dl' });
     } finally {
       setDownloadingOrderId(null);
     }
@@ -217,6 +227,17 @@ export default function OrdersPage() {
 
   if (isLoading) {
     return <div className="p-8 flex justify-center"><RefreshCcw className="w-8 h-8 animate-spin text-primary" /></div>;
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-8 text-center bg-card border border-border rounded-xl space-y-4">
+        <p className="text-sm text-muted-foreground">{loadError}</p>
+        <Button onClick={fetchOrders}>
+          <RefreshCcw className="w-4 h-4 mr-2" /> Try Again
+        </Button>
+      </div>
+    );
   }
 
   return (

@@ -1,6 +1,7 @@
 import { OptimizedImage } from "../../../components/ui/OptimizedImage";
 import { useState, useEffect } from "react";
-import { toast } from "sonner";
+import { notify } from "../../../lib/notify";
+import { notifyAppError, logClientDeveloperError } from "../../../lib/errorHandling";
 import { supabase } from "../../../lib/supabase";
 import { Loader2, Search, Edit2, LayoutTemplate } from "lucide-react";
 import { cn } from "../../../lib/utils";
@@ -43,7 +44,7 @@ export function FeaturedCategoriesManager() {
         setFeaturedIds(cats?.slice(0, 6).map(c => c.id) || []);
       }
     } catch (error) {
-      console.error("Error fetching categories:", error);
+      logClientDeveloperError(error, { operation: "general" });
     } finally {
       setIsLoading(false);
     }
@@ -68,23 +69,25 @@ export function FeaturedCategoriesManager() {
         .single();
 
       if (existing) {
-        await supabase
+        const { error } = await supabase
           .from('settings')
           .update({ value: featuredIds })
           .eq('id', existing.id);
+        if (error) throw error;
       } else {
-        await supabase
+        const { error } = await supabase
           .from('settings')
           .insert({
             group_name: 'storefront',
             key: 'featured_categories',
             value: featuredIds
           });
+        if (error) throw error;
       }
       
-      toast.success("Featured categories updated. Changes are live.");
+      notify.success("Featured categories updated. Changes are live.");
     } catch (error: any) {
-      toast.error(error.message || "Failed to save settings");
+      notifyAppError(error, { operation: "general" });
     } finally {
       setIsSaving(false);
     }

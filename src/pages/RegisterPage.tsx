@@ -5,7 +5,8 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Link, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuthStore } from "../store/useAuthStore";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
+import { CUSTOMER_MESSAGES, notifyAppError, safeFetchJson } from "../lib/errorHandling";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Mail,
@@ -131,6 +132,10 @@ export default function RegisterPage() {
   }, [step, countdown]);
 
   const handleGoogleLogin = async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
     try {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
@@ -140,13 +145,20 @@ export default function RegisterPage() {
       });
       if (error) throw error;
     } catch (error: any) {
-      toast.error(error.message || "Failed to sign in with Google.");
+      notifyAppError(error, {
+        operation: "register",
+        fallbackMessage: CUSTOMER_MESSAGES.login,
+      });
     }
   };
 
   const handleResendConfirmation = async () => {
     if (!accountData?.email) {
-      toast.error("Email address not found. Please try again.");
+      notify.error("Email address not found. Please try again.");
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
       return;
     }
     setIsResendingEmail(true);
@@ -157,24 +169,29 @@ export default function RegisterPage() {
         ? 'https://odamarket.co.ke/login?confirmed=true'
         : `${window.location.origin}/login?confirmed=true`;
 
-      // Send the Resend confirmation template from the server (never falls back to default Supabase mailer)
-      const res = await fetch('/api/auth/resend-confirmation-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: accountData.email.trim().toLowerCase(),
-          redirectTo: emailRedirectTo,
-        }),
-      });
-      const data = await res.json().catch(() => null);
+      const data = await safeFetchJson<any>(
+        '/api/auth/resend-confirmation-email',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: accountData.email.trim().toLowerCase(),
+            redirectTo: emailRedirectTo,
+          }),
+        },
+        { operation: "register" }
+      );
 
-      if (res.ok && data?.success) {
-        toast.success('Confirmation email sent! Please check your inbox and spam folder.');
+      if (data?.success) {
+        notify.success('Confirmation email sent! Please check your inbox and spam folder.');
       } else {
-        throw new Error(data?.error || 'Failed to resend confirmation email');
+        throw new Error(data?.error || 'Unable to resend confirmation email. Please try again.');
       }
     } catch (err: any) {
-      toast.error(err.message || 'Failed to resend email');
+      notifyAppError(err, {
+        operation: "register",
+        fallbackMessage: "We couldn't resend the confirmation email right now. Please try again.",
+      });
     } finally {
       setIsResendingEmail(false);
     }
@@ -192,6 +209,11 @@ export default function RegisterPage() {
       return;
     }
     
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
     setIsLoading(true);
     try {
       let formattedPhone = accountData.phone.trim().replace(/[\s\-()]/g, '');
@@ -201,58 +223,53 @@ export default function RegisterPage() {
         formattedPhone = '+' + formattedPhone;
       }
 
-      // Configure emailRedirectTo: production OdaMarket URL or current origin in preview/local
       const isProduction = typeof window !== 'undefined' && 
         (window.location.hostname === 'odamarket.co.ke' || window.location.hostname === 'www.odamarket.co.ke');
       const emailRedirectTo = isProduction
         ? 'https://odamarket.co.ke/login?confirmed=true'
         : `${window.location.origin}/login?confirmed=true`;
 
-      // Register user via server-side Supabase Admin + Resend Template pipeline (`/api/auth/register-complete`)
-      // so Supabase's plain default confirmation email is NEVER sent and the user receives ONLY the Resend template.
-      const registerRes = await fetch('/api/auth/register-complete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          accountData: {
-            first_name: accountData.first_name.trim(),
-            last_name: accountData.last_name.trim(),
-            email: accountData.email.trim().toLowerCase(),
-            phone: formattedPhone,
-            password: accountData.password,
-          },
-          addressData: {
-            county: data.county,
-            town: data.town,
-            town_city: data.town,
-            street: data.street,
-            street_building: data.street,
-            estate: data.estate || '',
-            house_number: data.house_number || '',
-            apartment: data.apartment || '',
-            formatted_address: data.formatted_address || '',
-            delivery_instructions: data.delivery_instructions || '',
-          },
-          redirectTo: emailRedirectTo,
-        }),
-      });
-
-      const registerData = await registerRes.json().catch(() => null);
-      if (!registerRes.ok) {
-        throw new Error(registerData?.error || 'Failed to register.');
-      }
+      const registerData = await safeFetchJson<any>(
+        '/api/auth/register-complete',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            accountData: {
+              first_name: accountData.first_name.trim(),
+              last_name: accountData.last_name.trim(),
+              email: accountData.email.trim().toLowerCase(),
+              phone: formattedPhone,
+              password: accountData.password,
+            },
+            addressData: {
+              county: data.county,
+              town: data.town,
+              town_city: data.town,
+              street: data.street,
+              street_building: data.street,
+              estate: data.estate || '',
+              house_number: data.house_number || '',
+              apartment: data.apartment || '',
+              formatted_address: data.formatted_address || '',
+              delivery_instructions: data.delivery_instructions || '',
+            },
+            redirectTo: emailRedirectTo,
+          }),
+        },
+        { operation: "register" }
+      );
 
       if (registerData?.userId) {
         setCreatedUserId(registerData.userId);
       }
 
-      // Advance to step 4 (Email confirmation notice)
       setStep(4);
     } catch (error: any) {
-      if (import.meta.env.DEV) {
-        console.error('[OdaMarket Registration Flow Audit: Failure]', error);
-      }
-      toast.error(error.message || "Failed to register.");
+      notifyAppError(error, {
+        operation: "register",
+        fallbackMessage: "We couldn't complete your registration right now. Please try again.",
+      });
     } finally {
       setIsLoading(false);
     }
@@ -260,6 +277,10 @@ export default function RegisterPage() {
 
   const resendOtp = async () => {
     if (!accountData || countdown > 0) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
     setIsLoading(true);
     try {
       let formattedPhone = accountData.phone.trim().replace(/[\s\-()]/g, '');
@@ -269,25 +290,25 @@ export default function RegisterPage() {
         formattedPhone = '+' + formattedPhone;
       }
 
-      const otpRes = await fetch('/api/auth/send-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: formattedPhone }),
-      });
-      let otpData;
-      try {
-        otpData = await otpRes.json();
-      } catch (e) {
-        throw new Error("Server returned an invalid response. Please try again.");
-      }
-      if (!otpRes.ok) throw new Error(otpData?.details ? `${otpData.error} (${otpData.details})` : (otpData?.error || "Failed to send OTP"));
+      await safeFetchJson(
+        '/api/auth/send-otp',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: formattedPhone }),
+        },
+        { operation: "otp" }
+      );
 
-      toast.success("A new verification code has been sent!");
+      notify.success("A new verification code has been sent!");
       setCountdown(60);
       setOtp(["", "", "", "", "", ""]);
       otpRefs.current[0]?.focus();
     } catch (error: any) {
-      toast.error(error.message || "Failed to resend code.");
+      notifyAppError(error, {
+        operation: "otp",
+        fallbackMessage: "We couldn't resend your verification code. Please try again.",
+      });
     } finally {
       setIsLoading(false);
     }
@@ -296,7 +317,11 @@ export default function RegisterPage() {
   const verifyOtp = async () => {
     const code = otp.join("");
     if (code.length !== 6) {
-      toast.error("Please enter the 6-digit code");
+      notify.error("Please enter the 6-digit code");
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
       return;
     }
     setIsLoading(true);
@@ -310,35 +335,34 @@ export default function RegisterPage() {
         formattedPhone = '+' + formattedPhone;
       }
 
-      const verifyRes = await fetch('/api/auth/verify-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone: formattedPhone,
-          otp: code,
-          userId: createdUserId
-        })
-      });
-      let verifyData;
-      try {
-        verifyData = await verifyRes.json();
-      } catch (e) {
-        throw new Error("Server returned an invalid response. Please try again.");
-      }
-      if (!verifyRes.ok) throw new Error(verifyData?.error || "Invalid verification code.");
+      await safeFetchJson(
+        '/api/auth/verify-otp',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phone: formattedPhone,
+            otp: code,
+            userId: createdUserId
+          })
+        },
+        { operation: "otp" }
+      );
 
-      // Sign in automatically
-      const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({
+      const { error: signInError } = await supabase.auth.signInWithPassword({
         email: accountData.email,
         password: accountData.password,
       });
 
       if (signInError) throw signInError;
 
-      toast.success("Phone number verified successfully!");
+      notify.success("Phone number verified successfully!");
       setStep(3);
     } catch (error: any) {
-      toast.error(error.message || "Invalid or expired verification code.");
+      notifyAppError(error, {
+        operation: "otp",
+        fallbackMessage: "Invalid or expired verification code. Please try again.",
+      });
     } finally {
       setIsLoading(false);
     }

@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabase';
 import { HomepageSection, HomepageBanner } from '../../types/homepage';
 import { Plus, GripVertical, Trash2, Edit2, Check, X, Image as ImageIcon } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { notifyAppError } from '../../lib/errorHandling';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -206,6 +207,8 @@ export default function AdminBannersManager() {
       };
       setSection(mapped);
       setBanners(mapped.settings?.banners?.sort((a: any, b: any) => (a.position || 0) - (b.position || 0)) || []);
+    } else if (error && error.code !== 'PGRST116') {
+      notifyAppError(error, { operation: 'general' });
     } else {
       // Create it if it doesn't exist
       const newSection = {
@@ -220,8 +223,10 @@ export default function AdminBannersManager() {
         .insert(newSection)
         .select()
         .single();
-        
-      if (created) {
+
+      if (createError) {
+        notifyAppError(createError, { operation: 'general' });
+      } else if (created) {
         const mappedCreated = {
           ...created,
           name: created.name || created.title || '',
@@ -248,10 +253,10 @@ export default function AdminBannersManager() {
       .eq('id', section.id);
 
     if (error) {
-      toast.error('Failed to save banners');
+      notifyAppError(error, { operation: 'general' });
     } else {
       setBanners(positionedBanners);
-      toast.success('Banners updated successfully');
+      notify.success('Banners updated successfully');
     }
   };
 

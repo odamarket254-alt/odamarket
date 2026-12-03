@@ -4,7 +4,8 @@ import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { X, Loader2, UploadCloud, ImageIcon } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '../../../lib/notify';
+import { notifyAppError } from '../../../lib/errorHandling';
 import { Button } from '../../ui/Button';
 import { Input } from '../../ui/Input';
 import { ImageUpload } from '../../ui/ImageUpload';
@@ -94,11 +95,11 @@ export function CategoryFormModal({ category, categories, onClose, defaultParent
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['categories'] });
-      toast.success(`Category ${isEditing ? 'updated' : 'created'} successfully`);
+      notify.success(`Category ${isEditing ? 'updated' : 'created'} successfully`);
       onClose();
     },
     onError: (error: any) => {
-      toast.error(error.message || 'Failed to save category');
+      notifyAppError(error, { operation: 'general' });
     }
   });
 

@@ -48,7 +48,7 @@ const handleAuthError = (event: any) => {
       }
     } catch (e) {}
     if (!window.location.pathname.includes("/login")) {
-      window.location.href = "/login";
+      window.location.href = "/login?expired=true";
     }
   }
 };

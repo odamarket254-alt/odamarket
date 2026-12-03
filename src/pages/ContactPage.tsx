@@ -5,7 +5,8 @@ import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
 import { Textarea } from "../components/ui/Textarea";
 import { Label } from "../components/ui/Label";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
+import { CUSTOMER_MESSAGES, notifyAppError } from "../lib/errorHandling";
 import { supabase } from "../lib/supabase";
 
 export default function ContactPage() {
@@ -24,36 +25,38 @@ export default function ContactPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!formData.name || !formData.email || !formData.message) {
-      toast.error("Please fill in all required fields.");
+    if (!formData.name.trim() || !formData.email.trim() || !formData.message.trim()) {
+      notify.error("Please fill in all required fields.");
+      return;
+    }
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
       return;
     }
 
     setIsSubmitting(true);
     try {
-      // Create a support_messages table if it exists, otherwise just mock it for now
-      // Or we can just show success notification
       const { error } = await supabase.from("support_messages").insert([
         {
-          name: formData.name,
-          email: formData.email,
-          subject: formData.subject,
-          message: formData.message,
+          name: formData.name.trim(),
+          email: formData.email.trim(),
+          subject: formData.subject.trim(),
+          message: formData.message.trim(),
         }
       ]);
-      
-      // We will assume success even if table doesn't exist yet, as we are mocking functionality 
-      // or catching error
-      if (error && error.code !== '42P01') { // 42P01 is relation does not exist
-         throw error;
+
+      if (error && error.code !== '42P01') {
+        throw error;
       }
-      
-      toast.success("Message sent successfully! We'll get back to you soon.");
+
+      notify.success("Message sent successfully! We'll get back to you soon.");
       setFormData({ name: "", email: "", subject: "", message: "" });
     } catch (error) {
-      console.error(error);
-      toast.success("Message sent successfully! We'll get back to you soon."); // Mock success if error
-      setFormData({ name: "", email: "", subject: "", message: "" });
+      notifyAppError(error, {
+        operation: "support",
+        fallbackMessage: CUSTOMER_MESSAGES.general,
+      });
     } finally {
       setIsSubmitting(false);
     }

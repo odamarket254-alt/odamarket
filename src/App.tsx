@@ -14,6 +14,8 @@ import { CookieConsent } from "./components/ui/CookieConsent";
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { LanguageProvider } from './context/LanguageContext';
 import { Analytics } from "@vercel/analytics/react";
+import { CUSTOMER_MESSAGES, logClientDeveloperError } from "./lib/errorHandling";
+import { notify } from "./lib/notify";
 
 const queryClient = new QueryClient();
 
@@ -106,6 +108,15 @@ export default function App() {
     };
     window.addEventListener("storage", handleStorageChange);
 
+    const handleOffline = () => {
+      notify.warning(CUSTOMER_MESSAGES.network, { id: "oda-network-status", duration: 6000 });
+    };
+    const handleOnline = () => {
+      notify.success("You are back online.", { id: "oda-network-status", duration: 3000 });
+    };
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+
     const initSession = async () => {
       try {
         const activeChallenge = loadStoredPendingOtpChallenge();
@@ -121,15 +132,14 @@ export default function App() {
 
         const { data: { session }, error } = await supabase.auth.getSession();
         if (error) {
-          console.warn("Session check error:", error.message);
-          if (error.message.includes("Refresh Token") || error.message.includes("refresh_token")) {
+          const norm = logClientDeveloperError(error, { operation: "session" });
+          if (norm.isSessionExpired || error.message.includes("Refresh Token") || error.message.includes("refresh_token")) {
             await supabase.auth.signOut().catch(() => {});
           }
         }
         setUser(session?.user ?? null);
         if (session?.user) {
           if (session.user.app_metadata?.is_deleted || session.user.user_metadata?.is_deleted) {
-            console.warn("[Auth] User account is deactivated/soft-deleted. Signing out.");
             await supabase.auth.signOut().catch(() => {});
             setUser(null);
             setProfile(null);
@@ -142,7 +152,7 @@ export default function App() {
           setLoading(false);
         }
       } catch (e) {
-        console.warn("Session check failed", e);
+        logClientDeveloperError(e, { operation: "session" });
         setLoading(false);
       }
     };
@@ -171,39 +181,37 @@ export default function App() {
 
     return () => {
       window.removeEventListener("storage", handleStorageChange);
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
       subscription.unsubscribe();
     };
   }, []);
 
   const fetchProfile = async (userId: string, retries = 3) => {
-    console.log("[Auth] fetchProfile called for userId:", userId);
     try {
       const { data, error } = await supabase
         .from("profiles")
         .select('*').limit(100)
         .eq("id", userId)
         .single();
-        
-      console.log("[Auth] Profiles query result:", { data, error });
 
       if (error && retries > 0 && error.code === "PGRST116") {
-        console.log("[Auth] Profile not found yet, retrying...");
-        // PostgREST 116 is "Rows count does not match the expected 1" (not found)
         setTimeout(() => fetchProfile(userId, retries - 1), 500);
         return;
       }
 
+      if (error) {
+        logClientDeveloperError(error, { operation: "session" });
+      }
+
       if (!error && data) {
-        console.log("[Auth] Profile role from DB:", data.role);
-        // Fallback for legacy setups
         const normalizedRole = data.role === "supplier" ? "seller" : data.role;
-        console.log("[Auth] Normalized role:", normalizedRole);
         setProfile({ ...data, role: normalizedRole });
       }
 
       setLoading(false);
     } catch (e) {
-      console.error("[Auth] fetchProfile exception:", e);
+      logClientDeveloperError(e, { operation: "session" });
       setLoading(false);
     }
   };
@@ -300,7 +308,7 @@ export default function App() {
           </Routes>
         </Suspense>
       </ErrorBoundary>
-      <Toaster position="top-center" richColors />
+      <Toaster position="top-center" closeButton />
       <CookieConsent />
       <Analytics />
     </BrowserRouter>

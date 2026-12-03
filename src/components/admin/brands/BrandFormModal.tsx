@@ -3,7 +3,8 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { X, Loader2, UploadCloud, ImageIcon } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '../../../lib/notify';
+import { notifyAppError } from '../../../lib/errorHandling';
 import { Button } from '../../ui/Button';
 import { Input } from '../../ui/Input';
 import { ImageUpload } from '../../ui/ImageUpload';
@@ -85,11 +86,11 @@ export function BrandFormModal({ brand, onClose }: BrandFormModalProps) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['brands'] });
-      toast.success(`Brand ${isEditing ? 'updated' : 'created'} successfully`);
+      notify.success(`Brand ${isEditing ? 'updated' : 'created'} successfully`);
       onClose();
     },
     onError: (error: any) => {
-      toast.error(error.message || 'Failed to save brand');
+      notifyAppError(error, { operation: 'general' });
     }
   });
 

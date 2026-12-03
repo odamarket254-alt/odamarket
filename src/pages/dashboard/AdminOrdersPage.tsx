@@ -12,7 +12,8 @@ import {
   OrderDetailsModal,
   OrderReminderSummary
 } from '../../components/admin/orders/OrderDetailsModal';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { CUSTOMER_MESSAGES, logClientDeveloperError, notifyAppError } from '../../lib/errorHandling';
 import { notifyOrderStatusChange } from '../../services/notificationService';
 import { WhatsAppOrderData, generateWhatsAppMessage, getWhatsAppUrl } from '../../lib/whatsapp';
 
@@ -155,7 +156,7 @@ export default function AdminOrdersPage() {
       .channel('admin:orders')
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'orders' }, (payload) => {
         const orderIdDisplay = payload.new.order_number || ('#' + payload.new.id.split('-')[0].toUpperCase());
-        toast.info(`New order received: ${orderIdDisplay}`);
+        notify.info(`New order received: ${orderIdDisplay}`);
         fetchOrders(false);
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'orders' }, () => {
@@ -220,8 +221,7 @@ export default function AdminOrdersPage() {
         fetchReminderSummaries(rawOrders.map((o) => o.id));
       }
     } catch (err) {
-      console.error('Error fetching orders:', err);
-      toast.error('Failed to load orders');
+      notifyAppError(err, { operation: 'order_load' });
     } finally {
       setLoading(false);
       setIsRefreshing(false);
@@ -279,19 +279,19 @@ export default function AdminOrdersPage() {
   const handleRemindBuyer = async (order: any) => {
     if (!order?.id) return;
     if (!isOrderEligibleForReminder(order)) {
-      toast.error('Payment reminders can only be sent for pending unpaid orders.');
+      notify.error('Payment reminders can only be sent for pending unpaid orders.');
       return;
     }
 
     const orderLabel = order.order_number || '#' + order.id.slice(0, 8).toUpperCase();
     const toastId = `remind-${order.id}`;
     setRemindingOrderId(order.id);
-    toast.loading(`Sending payment reminder for ${orderLabel}...`, { id: toastId });
+    notify.loading(`Sending payment reminder for ${orderLabel}...`, { id: toastId });
 
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) {
-        toast.error('Your admin session has expired. Please sign in again.', { id: toastId });
+        notify.warning(CUSTOMER_MESSAGES.sessionExpired, { id: toastId });
         return;
       }
 
@@ -314,15 +314,17 @@ export default function AdminOrdersPage() {
       }
 
       if (!response.ok || !data?.success) {
-        toast.error(data?.error || `Failed to send reminder for ${orderLabel}.`, { id: toastId });
+        notifyAppError(
+          { message: data?.error || `HTTP ${response.status}`, status: response.status, code: data?.errorCode },
+          { operation: 'order_update', orderId: order.id, toastId }
+        );
         return;
       }
 
-      toast.success(`Payment reminder sent to ${data.recipient} for ${orderLabel}`, { id: toastId });
+      notify.success(`Payment reminder sent to ${data.recipient} for ${orderLabel}`, { id: toastId });
       setActiveMenuOrderId(null);
     } catch (err: any) {
-      console.error('Error sending payment reminder:', err);
-      toast.error(err?.message || 'Network error sending payment reminder.', { id: toastId });
+      notifyAppError(err, { operation: 'order_update', orderId: order.id, toastId });
     } finally {
       setRemindingOrderId(null);
     }
@@ -345,8 +347,7 @@ export default function AdminOrdersPage() {
         if (error && error.code !== '42P01') throw error;
         setOrderItems(data || []);
       } catch (err) {
-        console.error('Error fetching order items:', err);
-        toast.error('Failed to load ordered products');
+        notifyAppError(err, { operation: 'order_load', orderId: order.id });
       } finally {
         setLoadingItems(false);
       }
@@ -358,7 +359,7 @@ export default function AdminOrdersPage() {
       const existingOrder = orders.find((o) => o.id === id);
       const currentEffStatus = existingOrder ? getEffectiveStatus(existingOrder) : '';
       if (currentEffStatus === newStatus.toLowerCase()) {
-        toast.info(`Order is already marked as ${newStatus.replace(/_/g, ' ')}`);
+        notify.info(`Order is already marked as ${newStatus.replace(/_/g, ' ')}`);
         return;
       }
 
@@ -377,7 +378,7 @@ export default function AdminOrdersPage() {
         fulfillmentStatuses.includes(newStatus.toLowerCase()) &&
         existingOrder?.payment_status !== 'success'
       ) {
-        toast.error(`Cannot advance fulfillment for unpaid order. Payment is still ${existingOrder?.payment_status || 'pending'}.`);
+        notify.error(`Cannot advance fulfillment for unpaid order. Payment is still ${existingOrder?.payment_status || 'pending'}.`);
         return;
       }
 
@@ -431,11 +432,10 @@ export default function AdminOrdersPage() {
         orderNumber: existingOrder?.order_number
       });
 
-      toast.success(`Order marked as ${newStatus.replace(/_/g, ' ')}`);
+      notify.success(`Order marked as ${newStatus.replace(/_/g, ' ')}`);
       setActiveMenuOrderId(null);
     } catch (error) {
-      console.error('Error updating order status:', error);
-      toast.error('Failed to update order status');
+      notifyAppError(error, { operation: 'order_update', orderId: id });
     }
   };
 
@@ -468,21 +468,20 @@ export default function AdminOrdersPage() {
       const msg = generateWhatsAppMessage(whatsappData);
       const url = getWhatsAppUrl(msg);
       window.open(url, '_blank', 'noopener,noreferrer');
-      toast.success('Opened WhatsApp message draft');
+      notify.success('Opened WhatsApp message draft');
     } catch (err) {
-      console.error(err);
-      toast.error('Failed to generate WhatsApp message');
+      notifyAppError(err, { operation: 'general' });
     }
   };
 
   const handleCopyOrderId = (idStr: string) => {
     navigator.clipboard.writeText(idStr);
-    toast.success(`Copied Order ID: ${idStr}`);
+    notify.success(`Copied Order ID: ${idStr}`);
   };
 
   const handleExportCSV = () => {
     if (orders.length === 0) {
-      toast.info('No orders to export');
+      notify.info('No orders to export');
       return;
     }
 
@@ -510,7 +509,7 @@ export default function AdminOrdersPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    toast.success('Orders CSV exported');
+    notify.success('Orders CSV exported');
   };
 
   // Dynamic counts for all status categories

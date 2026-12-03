@@ -18,6 +18,7 @@ import {
   UserX,
   RotateCcw
 } from 'lucide-react';
+import { handleAppError, safeFetchJson } from '../../../lib/errorHandling';
 
 export interface UnconfirmedUser {
   id: string;
@@ -75,15 +76,12 @@ export default function UnconfirmedUsersWidget() {
     setError(null);
 
     try {
-      const res = await fetch('/api/auth/admin/unconfirmed-users');
-      if (!res.ok) {
-        throw new Error(`Failed to load unconfirmed users (HTTP ${res.status})`);
-      }
-      const data = await res.json();
+      const data = await safeFetchJson<any>('/api/auth/admin/all-users'.replace('all-users', 'unconfirmed-users'), {}, { operation: 'general' });
       setMetrics(data.metrics);
       setUsers(data.users || []);
     } catch (err: any) {
-      setError(err.message || 'Error fetching unconfirmed users');
+      const normalized = handleAppError(err, { operation: 'general' });
+      setError(normalized.customerMessage);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -135,15 +133,18 @@ export default function UnconfirmedUsersWidget() {
     setActionNotice(null);
 
     try {
-      const res = await fetch('/api/auth/admin/confirm-user-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: user.id })
-      });
-      const data = await res.json();
+      const data = await safeFetchJson<any>(
+        '/api/auth/admin/confirm-user-email',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: user.id })
+        },
+        { operation: 'general' }
+      );
 
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to confirm email');
+      if (!data.success) {
+        throw new Error('Failed to confirm email');
       }
 
       setActionNotice({
@@ -160,9 +161,10 @@ export default function UnconfirmedUsersWidget() {
         });
       }
     } catch (err: any) {
+      const normalized = handleAppError(err, { operation: 'general' });
       setActionNotice({
         type: 'error',
-        message: err.message || 'Failed to confirm user'
+        message: normalized.customerMessage
       });
     } finally {
       setProcessingId(null);
@@ -173,12 +175,15 @@ export default function UnconfirmedUsersWidget() {
   const handleCopyLink = async (user: UnconfirmedUser) => {
     setProcessingId(user.id);
     try {
-      const res = await fetch('/api/auth/admin/generate-verification-link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: user.email })
-      });
-      const data = await res.json();
+      const data = await safeFetchJson<any>(
+        '/api/auth/admin/generate-verification-link',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: user.email })
+        },
+        { operation: 'general' }
+      );
 
       if (data.actionLink) {
         await navigator.clipboard.writeText(data.actionLink);
@@ -192,9 +197,10 @@ export default function UnconfirmedUsersWidget() {
         throw new Error('No action link generated');
       }
     } catch (err: any) {
+      const normalized = handleAppError(err, { operation: 'general' });
       setActionNotice({
         type: 'error',
-        message: `Could not generate link: ${err.message}`
+        message: normalized.customerMessage
       });
     } finally {
       setProcessingId(null);
@@ -207,18 +213,21 @@ export default function UnconfirmedUsersWidget() {
     setActionNotice(null);
 
     try {
-      const res = await fetch('/api/auth/admin/resend-verification-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          email: user.email, 
-          firstName: user.firstName || 'Customer' 
-        })
-      });
-      const data = await res.json();
+      const data = await safeFetchJson<any>(
+        '/api/auth/admin/resend-verification-email',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: user.email,
+            firstName: user.firstName || 'Customer'
+          })
+        },
+        { operation: 'general' }
+      );
 
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to resend email');
+      if (!data.success) {
+        throw new Error('Failed to resend email');
       }
 
       setActionNotice({
@@ -226,9 +235,10 @@ export default function UnconfirmedUsersWidget() {
         message: data.message || `Verification email dispatched to ${user.email}`
       });
     } catch (err: any) {
+      const normalized = handleAppError(err, { operation: 'general' });
       setActionNotice({
         type: 'error',
-        message: err.message || 'Failed to dispatch verification email'
+        message: normalized.customerMessage
       });
     } finally {
       setProcessingId(null);
@@ -245,14 +255,17 @@ export default function UnconfirmedUsersWidget() {
     setActionNotice(null);
 
     try {
-      const res = await fetch('/api/auth/admin/delete-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: user.id, softDelete: true })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to soft delete user');
+      const data = await safeFetchJson<any>(
+        '/api/auth/admin/delete-user',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: user.id, softDelete: true })
+        },
+        { operation: 'general' }
+      );
+      if (!data.success) {
+        throw new Error('Failed to soft delete user');
       }
 
       setActionNotice({
@@ -268,9 +281,10 @@ export default function UnconfirmedUsersWidget() {
         return u;
       }));
     } catch (err: any) {
+      const normalized = handleAppError(err, { operation: 'general' });
       setActionNotice({
         type: 'error',
-        message: err.message || 'Error soft-deleting user'
+        message: normalized.customerMessage
       });
     } finally {
       setProcessingId(null);
@@ -287,14 +301,17 @@ export default function UnconfirmedUsersWidget() {
     setActionNotice(null);
 
     try {
-      const res = await fetch('/api/auth/admin/restore-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: user.id })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to restore user');
+      const data = await safeFetchJson<any>(
+        '/api/auth/admin/restore-user',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: user.id })
+        },
+        { operation: 'general' }
+      );
+      if (!data.success) {
+        throw new Error('Failed to restore user');
       }
 
       setActionNotice({
@@ -310,9 +327,10 @@ export default function UnconfirmedUsersWidget() {
         return u;
       }));
     } catch (err: any) {
+      const normalized = handleAppError(err, { operation: 'general' });
       setActionNotice({
         type: 'error',
-        message: err.message || 'Error restoring user'
+        message: normalized.customerMessage
       });
     } finally {
       setProcessingId(null);

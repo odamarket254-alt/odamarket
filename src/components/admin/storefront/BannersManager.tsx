@@ -1,6 +1,7 @@
 import { OptimizedImage } from "../../../components/ui/OptimizedImage";
 import { useState, useEffect } from "react";
-import { toast } from "sonner";
+import { notify } from "../../../lib/notify";
+import { notifyAppError, logClientDeveloperError } from "../../../lib/errorHandling";
 import { supabase } from "../../../lib/supabase";
 import { Loader2, Plus, Trash2, Eye, Calendar, MapPin, Image as ImageIcon } from "lucide-react";
 
@@ -23,7 +24,7 @@ export function BannersManager() {
       if (error) throw error;
       setBanners(data || []);
     } catch (error) {
-      console.error("Error fetching banners:", error);
+      logClientDeveloperError(error, { operation: "general" });
     } finally {
       setIsLoading(false);
     }
@@ -34,14 +35,16 @@ export function BannersManager() {
     try {
       if (banner.id.startsWith('new_')) {
         const { id, ...newBanner } = banner;
-        await supabase.from('banners').insert(newBanner);
+        const { error } = await supabase.from('banners').insert(newBanner);
+        if (error) throw error;
       } else {
-        await supabase.from('banners').update(banner).eq('id', banner.id);
+        const { error } = await supabase.from('banners').update(banner).eq('id', banner.id);
+        if (error) throw error;
       }
-      toast.success("Banner saved successfully.");
+      notify.success("Banner saved successfully.");
       fetchBanners();
     } catch (error: any) {
-      toast.error(error.message || "Failed to save banner");
+      notifyAppError(error, { operation: "general" });
     } finally {
       setIsSaving(false);
     }
@@ -54,11 +57,12 @@ export function BannersManager() {
     }
 
     try {
-      await supabase.from('banners').delete().eq('id', id);
-      toast.success("Banner deleted.");
+      const { error } = await supabase.from('banners').delete().eq('id', id);
+      if (error) throw error;
+      notify.success("Banner deleted.");
       fetchBanners();
     } catch (error: any) {
-      toast.error(error.message || "Failed to delete banner");
+      notifyAppError(error, { operation: "general" });
     }
   };
 

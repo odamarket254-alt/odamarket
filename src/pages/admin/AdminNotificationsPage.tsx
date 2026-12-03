@@ -6,7 +6,8 @@ import { Input } from "@/components/ui/Input";
 import { useAuthStore } from "@/store/useAuthStore";
 import { Navigate } from "react-router-dom";
 import { supabase } from "@/lib/supabase";
-import { toast } from "sonner";
+import { notify } from "@/lib/notify";
+import { notifyAppError, safeFetchJson, CUSTOMER_MESSAGES } from "@/lib/errorHandling";
 
 export default function AdminNotificationsPage() {
   const { profile } = useAuthStore();
@@ -23,7 +24,7 @@ export default function AdminNotificationsPage() {
   const handleBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !body.trim()) {
-      toast.error("Please provide both an announcement title and message body.");
+      notify.error("Please provide both an announcement title and message body.");
       return;
     }
 
@@ -35,35 +36,33 @@ export default function AdminNotificationsPage() {
       const authToken = session?.access_token;
 
       if (!authToken) {
-        toast.error("Authentication expired. Please re-login.");
+        notify.warning(CUSTOMER_MESSAGES.sessionExpired);
         return;
       }
 
-      const res = await fetch("/api/notifications/broadcast-announcement", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${authToken}`
+      const data = await safeFetchJson<any>(
+        "/api/notifications/broadcast-announcement",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${authToken}`
+          },
+          body: JSON.stringify({
+            title: title.trim(),
+            body: body.trim(),
+            url: url.trim() || "/products"
+          })
         },
-        body: JSON.stringify({
-          title: title.trim(),
-          body: body.trim(),
-          url: url.trim() || "/products"
-        })
-      });
+        { operation: "general" }
+      );
 
-      const data = await res.json().catch(() => ({}));
-
-      if (!res.ok) {
-        toast.error(data.error || "Failed to broadcast announcement.");
-      } else {
-        toast.success(data.message || "Announcement broadcast dispatched successfully! 🚀");
-        setLastBroadcastResult(`Dispatched to ${data.totalSent ?? 0} buyer account(s).`);
-        setTitle("");
-        setBody("");
-      }
+      notify.success(data.message || "Announcement broadcast dispatched successfully!");
+      setLastBroadcastResult(`Dispatched to ${data.totalSent ?? 0} buyer account(s).`);
+      setTitle("");
+      setBody("");
     } catch (err: any) {
-      toast.error(err?.message || "Network error sending broadcast.");
+      notifyAppError(err, { operation: "general" });
     } finally {
       setIsSending(false);
     }

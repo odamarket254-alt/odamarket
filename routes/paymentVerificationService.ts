@@ -10,6 +10,11 @@ import {
   isMissingPaymentTableError,
   FetchLike
 } from './payheroService.js';
+import {
+  redactSensitiveData,
+  PAYHERO_CUSTOMER_MESSAGES,
+  CUSTOMER_MESSAGES
+} from '../src/lib/errorMapper.js';
 
 // Structured logging helper that sanitizes sensitive data
 export function logPaymentEvent(
@@ -17,22 +22,7 @@ export function logPaymentEvent(
   event: string,
   details: Record<string, any>
 ) {
-  const sanitized = { ...details };
-  const keysToRedact = [
-    'authorization',
-    'secret',
-    'key',
-    'token',
-    'card_number',
-    'cvv',
-    'password',
-    'username'
-  ];
-  for (const k of Object.keys(sanitized)) {
-    if (keysToRedact.some((red) => k.toLowerCase().includes(red))) {
-      sanitized[k] = '[REDACTED]';
-    }
-  }
+  const sanitized = redactSensitiveData(details) as Record<string, any>;
   const timestamp = new Date().toISOString();
   const logObj = { timestamp, level, event, ...sanitized };
   if (level === 'error') {
@@ -58,6 +48,8 @@ export interface VerificationResult {
   payheroReference?: string;
   externalReference?: string;
   message: string;
+  customerMessage: string;
+  errorCode?: string;
   isDuplicateOrAlreadyProcessed?: boolean;
   retryable?: boolean;
 }
@@ -219,6 +211,8 @@ export async function processAuthoritativePaymentVerification({
         success: false,
         status: 'pending',
         orderId: cleanOrderId,
+        errorCode: 'SERVER_CONFIG_ERROR',
+        customerMessage: CUSTOMER_MESSAGES.paymentPending,
         message: 'Database configuration missing on server',
         retryable: true
       };
@@ -276,6 +270,8 @@ export async function processAuthoritativePaymentVerification({
         success: false,
         status: 'failed',
         orderId: cleanOrderId,
+        errorCode: 'PAYHERO_REFERENCE_MISMATCH',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.failed,
         message: 'Payment reference is not associated with this order'
       };
     }
@@ -341,6 +337,8 @@ export async function processAuthoritativePaymentVerification({
         success: false,
         status: 'failed',
         orderId: cleanOrderId,
+        errorCode: 'ORDER_NOT_FOUND',
+        customerMessage: CUSTOMER_MESSAGES.orderNotFound,
         message: 'Order not found'
       };
     }
@@ -358,6 +356,8 @@ export async function processAuthoritativePaymentVerification({
           success: false,
           status: 'failed',
           orderId: cleanOrderId,
+          errorCode: 'UNAUTHORIZED_ORDER',
+          customerMessage: CUSTOMER_MESSAGES.unauthorized,
           message: 'Unauthorized: order belongs to another user'
         };
       }
@@ -404,6 +404,8 @@ export async function processAuthoritativePaymentVerification({
         mpesaReceiptNumber: order.mpesa_receipt_number || parsedNotes.mpesa_receipt_number || undefined,
         payheroReference: order.payhero_reference || parsedNotes.payhero_reference || undefined,
         externalReference: order.payment_reference || undefined,
+        errorCode: 'PAYMENT_CONFIRMED',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.successful,
         message: 'Order is already authoritatively verified as paid',
         isDuplicateOrAlreadyProcessed: true
       };
@@ -431,6 +433,8 @@ export async function processAuthoritativePaymentVerification({
         success: false,
         status: 'pending',
         orderId: cleanOrderId,
+        errorCode: 'MISSING_PAYMENT_REFERENCE',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.pending,
         message: 'No M-Pesa payment attempt has been initiated for this order yet.',
         retryable: false
       };
@@ -458,6 +462,8 @@ export async function processAuthoritativePaymentVerification({
             success: false,
             status: 'failed',
             orderId: cleanOrderId,
+            errorCode: 'PAYHERO_REFERENCE_MISMATCH',
+            customerMessage: PAYHERO_CUSTOMER_MESSAGES.failed,
             message: 'Payment reference is not associated with this order'
           };
         }
@@ -484,6 +490,8 @@ export async function processAuthoritativePaymentVerification({
           success: false,
           status: 'failed',
           orderId: cleanOrderId,
+          errorCode: 'DUPLICATE_REFERENCE',
+          customerMessage: PAYHERO_CUSTOMER_MESSAGES.failed,
           message: 'This payment reference was already used for another completed order'
         };
       }
@@ -508,6 +516,8 @@ export async function processAuthoritativePaymentVerification({
             success: false,
             status: 'failed',
             orderId: cleanOrderId,
+            errorCode: 'DUPLICATE_REFERENCE',
+            customerMessage: PAYHERO_CUSTOMER_MESSAGES.failed,
             message: 'This PayHero transaction was already applied to another order'
           };
         }
@@ -538,6 +548,18 @@ export async function processAuthoritativePaymentVerification({
         status: currentStatus,
         orderId: cleanOrderId,
         externalReference: effectiveExternalRef || undefined,
+        errorCode:
+          currentStatus === 'failed'
+            ? 'PAYHERO_FAILED'
+            : currentStatus === 'cancelled'
+            ? 'PAYHERO_CANCELLED'
+            : 'PAYHERO_PENDING',
+        customerMessage:
+          currentStatus === 'failed'
+            ? PAYHERO_CUSTOMER_MESSAGES.failed
+            : currentStatus === 'cancelled'
+            ? PAYHERO_CUSTOMER_MESSAGES.cancelled
+            : PAYHERO_CUSTOMER_MESSAGES.pending,
         message:
           matchedTx?.result_description ||
           (currentStatus === 'failed'
@@ -569,6 +591,8 @@ export async function processAuthoritativePaymentVerification({
         orderId: cleanOrderId,
         payheroReference: effectivePayheroRef || undefined,
         externalReference: effectiveExternalRef || undefined,
+        errorCode: 'VERIFICATION_DELAYED',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.verificationDelayed,
         message: statusResult.message,
         retryable: true
       };
@@ -597,6 +621,8 @@ export async function processAuthoritativePaymentVerification({
           success: false,
           status: 'failed',
           orderId: cleanOrderId,
+          errorCode: 'PAYHERO_REFERENCE_MISMATCH',
+          customerMessage: PAYHERO_CUSTOMER_MESSAGES.failed,
           message: 'Payment reference mismatch between order and PayHero transaction status.'
         };
       }
@@ -675,6 +701,8 @@ export async function processAuthoritativePaymentVerification({
         orderId: cleanOrderId,
         payheroReference: finalPayheroRef || undefined,
         externalReference: finalExternalRef || undefined,
+        errorCode: 'PAYMENT_PROCESSING',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.processing,
         message: 'M-Pesa STK Push is awaiting your PIN confirmation on your phone.',
         retryable: true
       };
@@ -737,6 +765,8 @@ export async function processAuthoritativePaymentVerification({
         orderId: cleanOrderId,
         payheroReference: finalPayheroRef || undefined,
         externalReference: finalExternalRef || undefined,
+        errorCode: 'PAYHERO_CANCELLED',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.cancelled,
         message: 'M-Pesa payment prompt was cancelled on your phone. You can safely retry payment whenever ready.',
         retryable: false
       };
@@ -809,6 +839,8 @@ export async function processAuthoritativePaymentVerification({
         orderId: cleanOrderId,
         payheroReference: finalPayheroRef || undefined,
         externalReference: finalExternalRef || undefined,
+        errorCode: 'PAYHERO_FAILED',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.failed,
         message: statusResult.resultDescription
           ? `Payment failed: ${statusResult.resultDescription}`
           : statusResult.message,
@@ -870,6 +902,8 @@ export async function processAuthoritativePaymentVerification({
         success: false,
         status: 'failed',
         orderId: cleanOrderId,
+        errorCode: 'AMOUNT_MISMATCH',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.failed,
         message: `Payment amount mismatch. Expected KSh ${expectedOrderTotalKes}, received KSh ${verifiedAmountKes}.`
       };
     }
@@ -894,6 +928,8 @@ export async function processAuthoritativePaymentVerification({
             success: false,
             status: 'failed',
             orderId: cleanOrderId,
+            errorCode: 'DUPLICATE_REFERENCE',
+            customerMessage: PAYHERO_CUSTOMER_MESSAGES.failed,
             message: 'This M-Pesa receipt number has already been applied to another order.'
           };
         }
@@ -969,6 +1005,8 @@ export async function processAuthoritativePaymentVerification({
         success: false,
         status: 'processing',
         orderId: cleanOrderId,
+        errorCode: 'ORDER_UPDATE_FAILED',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.verificationDelayed,
         message: 'Failed to record payment confirmation in database',
         retryable: true
       };
@@ -1000,6 +1038,8 @@ export async function processAuthoritativePaymentVerification({
         mpesaReceiptNumber: finalMpesaReceipt || undefined,
         payheroReference: finalPayheroRef || undefined,
         externalReference: finalExternalRef || undefined,
+        errorCode: 'PAYMENT_CONFIRMED',
+        customerMessage: PAYHERO_CUSTOMER_MESSAGES.successful,
         message: 'Payment verified and recorded',
         isDuplicateOrAlreadyProcessed: true
       };
@@ -1157,6 +1197,8 @@ export async function processAuthoritativePaymentVerification({
       mpesaReceiptNumber: finalMpesaReceipt || undefined,
       payheroReference: finalPayheroRef || undefined,
       externalReference: finalExternalRef || undefined,
+      errorCode: 'PAYMENT_CONFIRMED',
+      customerMessage: PAYHERO_CUSTOMER_MESSAGES.successful,
       message: 'M-Pesa payment verified and order confirmed successfully'
     };
   })();

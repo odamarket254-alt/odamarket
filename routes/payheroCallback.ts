@@ -152,7 +152,7 @@ export async function processPayHeroCallbackPayload(
     logPaymentEvent('error', 'PAYHERO_CALLBACK_DB_MISSING', {});
     return {
       statusCode: 500,
-      body: { received: false, error: 'Database configuration missing' }
+      body: { received: false, error: 'Payment service temporarily unavailable.' }
     };
   }
 

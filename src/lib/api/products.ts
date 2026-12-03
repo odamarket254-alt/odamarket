@@ -1,5 +1,6 @@
 import { supabase } from '../supabase';
 import { Product } from '../../types/product';
+import { logClientDeveloperError } from '../errorHandling';
 
 export interface GetProductsOptions {
   limit?: number;
@@ -68,12 +69,7 @@ export async function getActiveProducts(options: GetProductsOptions = {}): Promi
     const { data, error } = await query;
 
     if (error) {
-      console.error('[Supabase Request Failed] getActiveProducts:', {
-        message: error.message,
-        code: error.code,
-        details: error.details,
-        hint: error.hint
-      });
+      logClientDeveloperError(error, { operation: 'catalog_load' });
       throw error;
     }
 
@@ -91,7 +87,7 @@ export async function getActiveProducts(options: GetProductsOptions = {}): Promi
 
     return products;
   } catch (err) {
-    console.error('Error in getActiveProducts:', err);
+    logClientDeveloperError(err, { operation: 'catalog_load' });
     throw err;
   }
 }

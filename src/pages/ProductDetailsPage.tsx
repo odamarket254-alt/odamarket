@@ -7,15 +7,16 @@ import { useCartStore } from "../store/useCartStore";
 import { useWishlistStore } from "../store/useWishlistStore";
 import { useAuthStore } from "../store/useAuthStore";
 import { cn } from "../lib/utils";
-import { toast } from "sonner";
 import { Button } from "../components/ui/Button";
 import { Minus, Plus, ShoppingCart, Star, Shield, Truck, RotateCcw, Heart, Share2 } from "lucide-react";
+import { CUSTOMER_MESSAGES, logClientDeveloperError } from "../lib/errorHandling";
+import { notify } from "../lib/notify";
 
 export default function ProductDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const [product, setProduct] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [queryError, setQueryError] = useState<any>(null);
+  const [queryErrorMessage, setQueryErrorMessage] = useState<string | null>(null);
   const [quantity, setQuantity] = useState(1);
   const addItem = useCartStore(state => state.addItem);
   const { user } = useAuthStore();
@@ -25,7 +26,7 @@ export default function ProductDetailsPage() {
   const handleWishlist = (e: any) => {
     e.preventDefault();
     if (!user) {
-      toast.error("Please login to manage your wishlist");
+      notify.info("Please sign in to save items to your wishlist.");
       return;
     }
     if (product) {
@@ -36,28 +37,26 @@ export default function ProductDetailsPage() {
   const fetchProduct = async () => {
     try {
       setLoading(true);
-      setQueryError(null);
+      setQueryErrorMessage(null);
       const { data, error } = await supabase
         .from("products")
         .select("*, category:categories!left(name), brands(name)")
         .eq("id", id)
         .single();
-      
+
       if (error) {
-        console.error("[Supabase Request Failed] fetchProduct:", {
-          id,
-          message: error.message,
-          code: error.code,
-          details: error.details,
-          hint: error.hint
-        });
-        setQueryError(error);
+        const normalized = logClientDeveloperError(error, { operation: "product_load" });
+        if (error.code === "PGRST116") {
+          setProduct(null);
+        } else {
+          setQueryErrorMessage(normalized.customerMessage || CUSTOMER_MESSAGES.productLoad);
+        }
       } else {
         setProduct(data);
       }
     } catch (err: any) {
-      console.error("[Supabase Request Failed] fetchProduct catch:", err);
-      setQueryError(err);
+      const normalized = logClientDeveloperError(err, { operation: "product_load" });
+      setQueryErrorMessage(normalized.customerMessage || CUSTOMER_MESSAGES.productLoad);
     } finally {
       setLoading(false);
     }
@@ -68,6 +67,7 @@ export default function ProductDetailsPage() {
       fetchProduct();
     }
   }, [id]);
+
   const handleAddToCart = () => {
     if (!product) return;
     for (let i = 0; i < quantity; i++) {
@@ -79,20 +79,30 @@ export default function ProductDetailsPage() {
         seller_id: product.seller_id
       });
     }
-    toast.success(`Added ${quantity} ${quantity > 1 ? 'items' : 'item'} to cart`);
+    notify.success(`Added ${quantity} ${quantity > 1 ? 'items' : 'item'} to cart.`);
   };
 
   if (loading) return <div className="min-h-screen bg-background pt-32 flex items-center justify-center"><div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" /></div>;
-  if (queryError) return (
-    <div className="min-h-screen bg-background pt-32 flex flex-col items-center justify-center gap-4 px-4 text-center">
-      <h1 className="text-2xl font-bold text-[#3A2418]">Error Loading Product</h1>
-      <p className="text-sm text-red-600 max-w-lg">{queryError.message || JSON.stringify(queryError)}</p>
-      <button
-        onClick={() => fetchProduct()}
-        className="px-6 py-2.5 bg-[#C65A28] text-white rounded-full font-medium hover:bg-[#b04f22] transition-colors"
-      >
-        Retry
-      </button>
+  if (queryErrorMessage) return (
+    <div className="min-h-screen bg-[#FAF5EC] pt-32 pb-20 flex flex-col items-center justify-center gap-4 px-4 text-center">
+      <div className="max-w-md w-full bg-[#FFFDF8] border border-[#E8DCC9] rounded-[20px] p-8 shadow-sm">
+        <h1 className="text-2xl font-bold text-[#3A2418] mb-2">Unable to Load Product</h1>
+        <p className="text-sm text-[#5F5A54] mb-6">{queryErrorMessage}</p>
+        <div className="flex flex-wrap justify-center gap-3">
+          <button
+            onClick={() => fetchProduct()}
+            className="px-6 py-2.5 bg-[#C65A28] text-white rounded-full font-medium hover:bg-[#A0451C] transition-colors"
+          >
+            Try Again
+          </button>
+          <Link
+            to="/products"
+            className="px-6 py-2.5 bg-[#FAF5EC] border border-[#E8DCC9] text-[#3A2418] rounded-full font-medium hover:bg-[#E8DCC9] transition-colors"
+          >
+            Browse Products
+          </Link>
+        </div>
+      </div>
     </div>
   );
   if (!product) return (
@@ -222,7 +232,7 @@ export default function ProductDetailsPage() {
                           seller_id: product.seller_id
                         });
                       }
-                      toast.success(`Added ${product.wholesale_min_qty} wholesale items to cart`);
+                      notify.success(`Added ${product.wholesale_min_qty} wholesale items to cart.`);
                     }}
                     disabled={typeof product.stock === 'number' && product.stock <= 0}
                     className="w-full mt-4 bg-[#3A2418] hover:bg-[#3A2418]/90 text-white border-none h-12 disabled:bg-gray-300 disabled:text-gray-500 disabled:cursor-not-allowed"

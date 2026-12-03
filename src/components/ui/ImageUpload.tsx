@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { UploadCloud, X, Loader2, Image as ImageIcon } from 'lucide-react';
+import { UploadCloud, X, Loader2 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
-import { toast } from 'sonner';
+import { validateUploadFile, notifyAppError, CUSTOMER_MESSAGES } from '../../lib/errorHandling';
+import { notify } from '../../lib/notify';
 
 interface ImageUploadProps {
   value: string;
@@ -20,14 +21,15 @@ export function ImageUpload({ value, onChange, bucket = 'products', folder = 'me
 
       const allowedMimeTypes = ["image/jpeg", "image/png", "image/webp", "image/avif", "application/pdf", "image/svg+xml"];
       const allowedExtensions = /\.(jpg|jpeg|png|webp|avif|pdf|svg)$/i;
-      
-      if (file.size > 10 * 1024 * 1024) {
-        toast.error("File size must be less than 10MB");
+
+      const check = validateUploadFile(file, { maxSizeMb: 10, allowedTypes: allowedMimeTypes });
+      if (!check.valid || !allowedExtensions.test(file.name)) {
+        notify.error(check.error || CUSTOMER_MESSAGES.uploadInvalidType);
         return;
       }
-      
-      if (!allowedMimeTypes.includes(file.type) || !allowedExtensions.test(file.name)) {
-        toast.error("Invalid file type. Only JPEG, PNG, WebP, AVIF, SVG, and PDF are allowed.");
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        notify.warning(CUSTOMER_MESSAGES.network);
         return;
       }
 
@@ -37,7 +39,7 @@ export function ImageUpload({ value, onChange, bucket = 'products', folder = 'me
       const fileName = `${Math.random().toString(36).substring(2, 15)}_${Date.now()}.${fileExt}`;
       const filePath = `${folder ? folder + '/' : ''}${fileName}`;
 
-      const { data, error } = await supabase.storage
+      const { error } = await supabase.storage
         .from(bucket)
         .upload(filePath, file);
 
@@ -50,9 +52,12 @@ export function ImageUpload({ value, onChange, bucket = 'products', folder = 'me
         .getPublicUrl(filePath);
 
       onChange(publicUrl);
-      toast.success('Image uploaded successfully');
+      notify.success('File uploaded successfully.');
     } catch (error: any) {
-      toast.error(error.message || 'Error uploading image');
+      notifyAppError(error, {
+        operation: 'upload',
+        fallbackMessage: CUSTOMER_MESSAGES.uploadFailure,
+      });
     } finally {
       setIsUploading(false);
     }
@@ -83,10 +88,10 @@ export function ImageUpload({ value, onChange, bucket = 'products', folder = 'me
               <span className="font-semibold text-primary">Click to upload</span> or drag and drop
             </p>
           </div>
-          <input 
-            type="file" 
-            className="hidden text-[#3A2418] dark:text-[#3A2418] placeholder:text-[#8B857D] caret-slate-900" 
-            accept="image/jpeg, image/png, image/webp, image/avif, image/svg+xml, application/pdf" 
+          <input
+            type="file"
+            className="hidden text-[#3A2418] dark:text-[#3A2418] placeholder:text-[#8B857D] caret-slate-900"
+            accept="image/jpeg, image/png, image/webp, image/avif, image/svg+xml, application/pdf"
             onChange={handleUpload}
             disabled={isUploading}
           />

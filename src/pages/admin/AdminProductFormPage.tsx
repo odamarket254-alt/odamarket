@@ -11,7 +11,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { logClientDeveloperError, notifyAppError, validateUploadFile } from '../../lib/errorHandling';
 import { cn } from '../../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { DynamicCategorySelector } from '../../components/admin/categories/DynamicCategorySelector';
@@ -162,7 +163,7 @@ export default function AdminProductFormPage() {
         }
       }
     } catch (error: any) {
-      toast.error('Failed to load product');
+      notifyAppError(error, { operation: 'product_load' });
       navigate('/admin/products');
     } finally {
       setLoading(false);
@@ -172,6 +173,12 @@ export default function AdminProductFormPage() {
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    const validation = validateUploadFile(file);
+    if (!validation.valid) {
+      notify.error(validation.error || 'Please select a valid image file.');
+      return;
+    }
 
     setUploading(true);
     try {
@@ -190,9 +197,9 @@ export default function AdminProductFormPage() {
         .getPublicUrl(filePath);
 
       setImages([publicUrl, ...images]);
-      toast.success('Image uploaded');
+      notify.success('Image uploaded');
     } catch (error: any) {
-      toast.error(error.message || 'Failed to upload image');
+      notifyAppError(error, { operation: 'upload' });
     } finally {
       setUploading(false);
     }
@@ -257,7 +264,7 @@ name: data.name,
       if (productId) {
         // Delete old images
         const { error: delError } = await supabase.from('product_images').delete().eq('product_id', productId);
-        if (delError) console.warn("Failed to delete old product images:", delError);
+        if (delError) logClientDeveloperError(delError, { operation: 'upload' });
         
         // Insert new images
         if (images.length > 0) {
@@ -268,15 +275,14 @@ name: data.name,
             sort_order: index
           }));
           const { error: imgError } = await supabase.from('product_images').insert(imageRecords);
-          if (imgError) console.warn("Failed to save product images:", imgError);
+          if (imgError) logClientDeveloperError(imgError, { operation: 'upload' });
         }
       }
 
-      toast.success(isEditing ? 'Product updated successfully' : 'Product created successfully');
+      notify.success(isEditing ? 'Product updated successfully' : 'Product created successfully');
       navigate('/admin/products');
     } catch (error: any) {
-      console.error('Save error:', error);
-      toast.error(`Failed: ${error.message} - ${error.details || ''} - ${error.hint || ''}`);
+      notifyAppError(error, { operation: 'general' });
     }
   };
 

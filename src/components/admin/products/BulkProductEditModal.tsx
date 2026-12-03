@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../../../lib/supabase';
 import { X, Save, Search, Filter, AlertCircle, RefreshCw, CheckCircle2 } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '../../../lib/notify';
+import { notifyAppError } from '../../../lib/errorHandling';
 
 export function BulkProductEditModal({ isOpen, onClose, selectedIds, onComplete }: { isOpen: boolean, onClose: () => void, selectedIds: string[], onComplete: () => void }) {
   const [isProcessing, setIsProcessing] = useState(false);
@@ -37,7 +38,7 @@ export function BulkProductEditModal({ isOpen, onClose, selectedIds, onComplete 
 
   const handleApply = async () => {
     if (selectedIds.length === 0) {
-      toast.error('No products selected');
+      notify.error('No products selected');
       return;
     }
 
@@ -57,7 +58,7 @@ export function BulkProductEditModal({ isOpen, onClose, selectedIds, onComplete 
     }
 
     if (Object.keys(updates).length === 0) {
-      toast.error('No changes specified');
+      notify.error('No changes specified');
       return;
     }
 
@@ -70,10 +71,10 @@ export function BulkProductEditModal({ isOpen, onClose, selectedIds, onComplete 
       const { error } = await supabase.from('products').update(updates).in('id', selectedIds);
       if (error) throw error;
       
-      toast.success(`Successfully updated ${selectedIds.length} products`);
+      notify.success(`Successfully updated ${selectedIds.length} products`);
       onComplete();
     } catch (err: any) {
-      toast.error(err.message || 'Failed to update products');
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsProcessing(false);
     }

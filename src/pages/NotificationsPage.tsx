@@ -22,7 +22,6 @@ import { useNotificationStore, AppNotification } from '../store/useNotificationS
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { cn } from '../lib/utils';
-import { toast } from 'sonner';
 
 export default function NotificationsPage() {
   const { user } = useAuthStore();

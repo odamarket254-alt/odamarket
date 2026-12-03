@@ -4,7 +4,8 @@ import {
   Upload, X, FileSpreadsheet, Download, AlertCircle, CheckCircle2, 
   ChevronRight, Trash2, Edit2, Check, RefreshCw
 } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '../../../lib/notify';
+import { notifyAppError, logClientDeveloperError, validateUploadFile } from '../../../lib/errorHandling';
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 
@@ -65,27 +66,52 @@ export function BulkProductUploadModal({ isOpen, onClose, onComplete }: { isOpen
 
   
   const processFile = async (selectedFile: File) => {
+    const validation = validateUploadFile(selectedFile, {
+      maxSizeMb: 10,
+      allowedTypes: [
+        'text/csv',
+        'application/vnd.ms-excel',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      ],
+    });
+    if (!validation.valid) {
+      notify.error(validation.error || 'Please upload a valid CSV or Excel file.');
+      return;
+    }
+
     setFile(selectedFile);
     setIsProcessing(true);
 
     const reader = new FileReader();
     reader.onload = async (e) => {
-      const data = e.target?.result;
-      if (!data) return;
+      try {
+        const data = e.target?.result;
+        if (!data) {
+          setIsProcessing(false);
+          return;
+        }
 
-      let jsonData: any[] = [];
-      if (selectedFile.name.endsWith('.csv')) {
-        const results = Papa.parse(data as string, { header: true, skipEmptyLines: true });
-        jsonData = results.data;
-      } else {
-        const workbook = XLSX.read(data, { type: 'binary' });
-        const sheetName = workbook.SheetNames[0];
-        const sheet = workbook.Sheets[sheetName];
-        jsonData = XLSX.utils.sheet_to_json(sheet);
+        let jsonData: any[] = [];
+        if (selectedFile.name.endsWith('.csv')) {
+          const results = Papa.parse(data as string, { header: true, skipEmptyLines: true });
+          jsonData = results.data;
+        } else {
+          const workbook = XLSX.read(data, { type: 'binary' });
+          const sheetName = workbook.SheetNames[0];
+          const sheet = workbook.Sheets[sheetName];
+          jsonData = XLSX.utils.sheet_to_json(sheet);
+        }
+        await validateData(jsonData);
+      } catch (err) {
+        notifyAppError(err, { operation: 'upload' });
+        setIsProcessing(false);
       }
-      await validateData(jsonData);
     };
-    
+    reader.onerror = () => {
+      notify.error("We couldn't read your file. Please try again.");
+      setIsProcessing(false);
+    };
+
     if (selectedFile.name.endsWith('.csv')) {
       reader.readAsText(selectedFile);
     } else {
@@ -207,7 +233,7 @@ export function BulkProductUploadModal({ isOpen, onClose, onComplete }: { isOpen
               item.image_url = publicUrl;
             }
           } catch (e) {
-            console.warn('Image upload failed', e);
+            logClientDeveloperError(e, { operation: 'upload' });
           }
         }
       }));
@@ -235,14 +261,16 @@ export function BulkProductUploadModal({ isOpen, onClose, onComplete }: { isOpen
       try {
         const { error } = await supabase.from('products').insert(insertData);
         if (error) {
+          const normalized = logClientDeveloperError(error, { operation: 'general' });
           failedCount += batch.length;
-          errors.push({ batch: i, error: error.message });
+          errors.push({ batch: i, error: normalized.customerMessage });
         } else {
           successCount += batch.length;
         }
       } catch (e: any) {
+        const normalized = logClientDeveloperError(e, { operation: 'general' });
         failedCount += batch.length;
-        errors.push({ batch: i, error: e.message });
+        errors.push({ batch: i, error: normalized.customerMessage });
       }
       
       setImportProgress({ 
@@ -254,7 +282,13 @@ export function BulkProductUploadModal({ isOpen, onClose, onComplete }: { isOpen
     }
 
     setImportErrors(errors);
-    toast.success(`Import completed: ${successCount} imported, ${failedCount} failed`);
+    if (failedCount > 0 && successCount === 0) {
+      notify.error("We couldn't import your products. Please review the file and try again.");
+    } else if (failedCount > 0) {
+      notify.warning(`Import completed: ${successCount} imported, ${failedCount} could not be saved.`);
+    } else {
+      notify.success(`Import completed: ${successCount} products imported.`);
+    }
     onComplete();
   };
 
@@ -421,7 +455,7 @@ export function BulkProductUploadModal({ isOpen, onClose, onComplete }: { isOpen
                           }
                           return row;
                         }));
-                        toast.success(`Selected ${files.length} images for matching`);
+                        notify.success(`Selected ${files.length} images for matching`);
                       }
                     }}
                   />

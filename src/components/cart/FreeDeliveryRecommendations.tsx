@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { Plus, Loader2, AlertCircle, RefreshCw } from "lucide-react";
-import { toast } from "sonner";
+import { notify } from "../../lib/notify";
+import { handleAppError } from "../../lib/errorHandling";
 import { OptimizedImage } from "../ui/OptimizedImage";
 import { useCartStore } from "../../store/useCartStore";
 import { getFreeDeliveryRecommendations } from "../../lib/api/products";
@@ -32,8 +33,8 @@ export function FreeDeliveryRecommendations({
       const data = await getFreeDeliveryRecommendations(cartIdsRef.current, 12);
       setProducts(data);
     } catch (err: any) {
-      console.error("[FreeDeliveryRecommendations] Failed to fetch products:", err);
-      setError("Unable to load recommended products right now.");
+      const normalized = handleAppError(err, { operation: 'product_load' });
+      setError(normalized.customerMessage);
     } finally {
       setLoading(false);
     }
@@ -54,7 +55,7 @@ export function FreeDeliveryRecommendations({
       image_url: product.image_url || "",
       seller_id: product.seller_id || undefined,
     }, 1);
-    toast.success(`${product.name} added to cart`);
+    notify.success(`${product.name} added to cart`);
   };
 
   const getProductWeight = (product: Product) => {

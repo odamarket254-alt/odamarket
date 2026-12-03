@@ -1,6 +1,7 @@
 import { OptimizedImage } from "../../../components/ui/OptimizedImage";
 import { useState, useEffect } from "react";
-import { toast } from "sonner";
+import { notify } from "../../../lib/notify";
+import { notifyAppError, logClientDeveloperError } from "../../../lib/errorHandling";
 import { supabase } from "../../../lib/supabase";
 import { Loader2, Search, Plus, Trash2 } from "lucide-react";
 
@@ -23,7 +24,7 @@ export function StorefrontBrandsManager() {
       if (error) throw error;
       setBrands(data || []);
     } catch (error) {
-      console.error("Error fetching brands:", error);
+      logClientDeveloperError(error, { operation: "general" });
     } finally {
       setIsLoading(false);
     }
@@ -35,23 +36,25 @@ export function StorefrontBrandsManager() {
       if (brand.id.startsWith('new_')) {
         const { id, ...newBrand } = brand;
         const slug = newBrand.slug || newBrand.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
-        await supabase.from('brands').insert({
+        const { error } = await supabase.from('brands').insert({
           name: newBrand.name,
           slug: slug || `brand-${Date.now()}`,
           logo_url: newBrand.logo_url,
           is_active: newBrand.is_active ?? true
         });
+        if (error) throw error;
       } else {
-        await supabase.from('brands').update({
+        const { error } = await supabase.from('brands').update({
           name: brand.name,
           logo_url: brand.logo_url,
           is_active: brand.is_active
         }).eq('id', brand.id);
+        if (error) throw error;
       }
-      toast.success("Brand saved.");
+      notify.success("Brand saved.");
       fetchBrands();
     } catch (error: any) {
-      toast.error(error.message || "Failed to save brand");
+      notifyAppError(error, { operation: "general" });
     } finally {
       setIsSaving(false);
     }
@@ -63,11 +66,12 @@ export function StorefrontBrandsManager() {
       return;
     }
     try {
-      await supabase.from('brands').delete().eq('id', id);
-      toast.success("Brand deleted.");
+      const { error } = await supabase.from('brands').delete().eq('id', id);
+      if (error) throw error;
+      notify.success("Brand deleted.");
       fetchBrands();
     } catch (error: any) {
-      toast.error(error.message || "Failed to delete brand");
+      notifyAppError(error, { operation: "general" });
     }
   };
 

@@ -5,7 +5,8 @@ import { Shield, ShieldAlert, ShieldCheck, Mail, Building, MapPin, Search, Chevr
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
-import { toast } from "sonner";
+import { notify } from "@/lib/notify";
+import { logClientDeveloperError, notifyAppError } from "@/lib/errorHandling";
 import { Button } from "@/components/ui/Button";
 
 interface Profile {
@@ -40,7 +41,7 @@ export default function UsersPage() {
       // In a real scenario we might need to join auth.users to get email, but supabase client doesn't allow joining auth.users easily unless we have rpc or edge function, or we store email in profiles table. For now we just use profile fields.
       setUsers(profiles || []);
     } catch (err: any) {
-      toast.error(err.message || "Failed to load users");
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsLoading(false);
     }
@@ -80,10 +81,10 @@ export default function UsersPage() {
           })
         });
       } catch (notifyErr) {
-        console.warn("Failed to dispatch notification webhook", notifyErr);
+        logClientDeveloperError(notifyErr, { operation: 'general' });
       }
 
-      toast.success(
+      notify.success(
         currentStatus ? "User verification revoked (Notification Sent)" : "User verified successfully (Notification Sent)"
       );
       
@@ -91,11 +92,7 @@ export default function UsersPage() {
         u.id === userId ? { ...u, verified: !currentStatus, verification_requested: false } : u
       ));
     } catch (err: any) {
-      toast.error(
-        err.message?.includes("RLS") || err.message?.includes("row level security") || err.code === "42501" 
-          ? "Permission denied. Please run 'fix-admin-verification.sql' in your Supabase SQL editor to allow admins to verify users."
-          : (err.message || "Failed to update verification status")
-      );
+      notifyAppError(err, { operation: 'general' });
     }
   };
 
@@ -187,10 +184,10 @@ export default function UsersPage() {
                                   .update({ role: newRole })
                                   .eq("id", user.id);
                                 if (error) throw error;
-                                toast.success(`Role updated to ${newRole}`);
+                                notify.success(`Role updated to ${newRole}`);
                                 setUsers(users.map(u => u.id === user.id ? { ...u, role: newRole } : u));
                               } catch (err: any) {
-                                toast.error(err.message || "Failed to update role");
+                                notifyAppError(err, { operation: 'general' });
                               }
                             }}
                           >

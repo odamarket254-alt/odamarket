@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { Lock, Mail, Phone, Chrome, ChevronLeft, CheckCircle2, Loader2, X, Check } from "lucide-react";
 import { supabase } from "../lib/supabase";
-import { useNavigate } from "react-router-dom";
+import { CUSTOMER_MESSAGES, handleAppError, safeFetchJson } from "../lib/errorHandling";
 
 type AuthView = "initial" | "login" | "signup" | "otp" | "success";
 
@@ -56,6 +56,10 @@ export function CheckoutAuthModal({ isOpen, onClose, onSuccess }: CheckoutAuthMo
   if (!isOpen) return null;
 
   const handleGoogleLogin = async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setError(CUSTOMER_MESSAGES.network);
+      return;
+    }
     try {
       setIsLoading(true);
       setError(null);
@@ -67,33 +71,44 @@ export function CheckoutAuthModal({ isOpen, onClose, onSuccess }: CheckoutAuthMo
       });
       if (error) throw error;
     } catch (err: any) {
-      setError(err.message || "Failed to continue with Google");
+      const normalized = handleAppError(err, {
+        operation: 'login',
+        fallbackMessage: CUSTOMER_MESSAGES.login,
+      });
+      setError(normalized.customerMessage);
       setIsLoading(false);
     }
   };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setError(CUSTOMER_MESSAGES.network);
+      return;
+    }
     try {
       setIsLoading(true);
       setError(null);
 
       await supabase.auth.signOut().catch(() => {});
 
-      const response = await fetch('/api/auth/login-initiate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          emailOrPhone: emailOrPhone.trim(),
-          password,
-          supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
-          supabaseAnonKey: import.meta.env.VITE_SUPABASE_ANON_KEY,
-        }),
-      });
+      const resData = await safeFetchJson<any>(
+        '/api/auth/login-initiate',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            emailOrPhone: emailOrPhone.trim(),
+            password,
+            supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
+            supabaseAnonKey: import.meta.env.VITE_SUPABASE_ANON_KEY,
+          }),
+        },
+        { operation: 'login' }
+      );
 
-      const resData = await response.json().catch(() => null);
-      if (!response.ok || !resData?.success) {
-        throw new Error(resData?.error || "Invalid credentials");
+      if (!resData?.success) {
+        throw new Error(resData?.error || CUSTOMER_MESSAGES.login);
       }
 
       setLoginChallenge({
@@ -107,13 +122,16 @@ export function CheckoutAuthModal({ isOpen, onClose, onSuccess }: CheckoutAuthMo
       setCountdown(Number(resData.resendCooldownSeconds || 60));
       setView("otp");
     } catch (err: any) {
-      setError(err.message || "Invalid credentials");
+      const normalized = handleAppError(err, {
+        operation: 'login',
+        fallbackMessage: CUSTOMER_MESSAGES.login,
+      });
+      setError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }
   };
 
-  
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (signupData.password !== signupData.confirmPassword) {
@@ -124,70 +142,63 @@ export function CheckoutAuthModal({ isOpen, onClose, onSuccess }: CheckoutAuthMo
       setError("Please agree to the Terms & Conditions");
       return;
     }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setError(CUSTOMER_MESSAGES.network);
+      return;
+    }
     try {
       setIsLoading(true);
       setError(null);
-      
+
       let formattedPhone = signupData.phone.trim().replace(/[\s\-()]/g, '');
       if (formattedPhone.startsWith('0')) {
         formattedPhone = '+254' + formattedPhone.substring(1);
       } else if (!formattedPhone.startsWith('+')) {
         formattedPhone = '+' + formattedPhone;
       }
-      
-      // Check if user exists
-      const checkRes = await fetch('/api/auth/check-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: signupData.email, phone: formattedPhone }),
-      });
-      let checkData;
-      try {
-        checkData = await checkRes.json();
-      } catch (e) {
-        throw new Error("Server returned an invalid response. Please try again.");
-      }
-      if (!checkRes.ok) throw new Error(checkData?.error || "Failed to verify details");
+
+      await safeFetchJson(
+        '/api/auth/check-user',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: signupData.email, phone: formattedPhone }),
+        },
+        { operation: 'register' }
+      );
 
       setSignupData({ ...signupData, phone: formattedPhone });
 
-      // Call our Africa's Talking backend endpoint
-      const response = await fetch('/api/auth/send-otp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      await safeFetchJson(
+        '/api/auth/send-otp',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: formattedPhone }),
         },
-        body: JSON.stringify({ phone: formattedPhone }),
-      });
-
-      let resData;
-      try {
-        resData = await response.json();
-      } catch (e) {
-        throw new Error("Server returned an invalid response. Please try again.");
-      }
-      if (!response.ok) {
-        throw new Error(resData?.error || 'Failed to send OTP');
-      }
+        { operation: 'otp' }
+      );
 
       setView("otp");
       setCountdown(30);
     } catch (err: any) {
-      setError(err.message || "Failed to create account");
+      const normalized = handleAppError(err, {
+        operation: 'register',
+        fallbackMessage: "We couldn't create your account right now. Please try again.",
+      });
+      setError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }
   };
 
-  
   const handleOtpChange = (index: number, value: string) => {
     if (isNaN(Number(value))) return;
-    
+
     const newOtp = [...otp];
     newOtp[index] = value;
     setOtp(newOtp);
 
-    // Auto-advance
     if (value !== "" && index < 5) {
       otpRefs.current[index + 1]?.focus();
     }
@@ -201,22 +212,29 @@ export function CheckoutAuthModal({ isOpen, onClose, onSuccess }: CheckoutAuthMo
 
   const handleResendOtp = async () => {
     if (countdown > 0) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setError(CUSTOMER_MESSAGES.network);
+      return;
+    }
     setIsLoading(true);
     setError(null);
     try {
       if (loginChallenge) {
-        const response = await fetch('/api/auth/login-resend-otp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            challengeId: loginChallenge.challengeId,
-            challengeToken: loginChallenge.challengeToken,
-            userId: loginChallenge.userId,
-          }),
-        });
-        const resData = await response.json().catch(() => null);
-        if (!response.ok || !resData?.success) {
-          throw new Error(resData?.error || 'Failed to resend OTP');
+        const resData = await safeFetchJson<any>(
+          '/api/auth/login-resend-otp',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              challengeId: loginChallenge.challengeId,
+              challengeToken: loginChallenge.challengeToken,
+              userId: loginChallenge.userId,
+            }),
+          },
+          { operation: 'otp' }
+        );
+        if (!resData?.success) {
+          throw new Error(resData?.error || "We couldn't resend your code. Please try again.");
         }
         setOtp(["", "", "", "", "", ""]);
         setCountdown(Number(resData.resendCooldownSeconds || 60));
@@ -229,55 +247,60 @@ export function CheckoutAuthModal({ isOpen, onClose, onSuccess }: CheckoutAuthMo
       } else if (!formattedPhone.startsWith('+')) {
         formattedPhone = '+' + formattedPhone;
       }
-      
-      const response = await fetch('/api/auth/send-otp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+
+      await safeFetchJson(
+        '/api/auth/send-otp',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: formattedPhone }),
         },
-        body: JSON.stringify({ phone: formattedPhone }),
-      });
-      let resData;
-      try {
-        resData = await response.json();
-      } catch (e) {
-        throw new Error("Server returned an invalid response. Please try again.");
-      }
-      if (!response.ok) {
-        throw new Error(resData?.error || 'Failed to resend OTP');
-      }
+        { operation: 'otp' }
+      );
       setCountdown(30);
     } catch (err: any) {
-      setError(err.message || "Failed to resend OTP");
+      const normalized = handleAppError(err, {
+        operation: 'otp',
+        fallbackMessage: "We couldn't resend your code. Please try again.",
+      });
+      setError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }
   };
+
   const verifyOtp = async () => {
     const code = otp.join("");
     if (code.length < 6) {
       setError("Please enter the complete 6-digit code");
       return;
     }
-    
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setError(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
     try {
       setIsLoading(true);
       setError(null);
 
       if (loginChallenge) {
-        const response = await fetch('/api/auth/login-verify-otp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            challengeId: loginChallenge.challengeId,
-            challengeToken: loginChallenge.challengeToken,
-            userId: loginChallenge.userId,
-            otp: code,
-          }),
-        });
-        const resData = await response.json().catch(() => null);
-        if (!response.ok || !resData?.success || !resData?.session) {
-          throw new Error(resData?.error || 'Invalid or expired OTP');
+        const resData = await safeFetchJson<any>(
+          '/api/auth/login-verify-otp',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              challengeId: loginChallenge.challengeId,
+              challengeToken: loginChallenge.challengeToken,
+              userId: loginChallenge.userId,
+              otp: code,
+            }),
+          },
+          { operation: 'otp' }
+        );
+        if (!resData?.success || !resData?.session) {
+          throw new Error(resData?.error || 'Invalid or expired verification code.');
         }
         await supabase.auth.setSession({
           access_token: resData.session.access_token,
@@ -291,40 +314,31 @@ export function CheckoutAuthModal({ isOpen, onClose, onSuccess }: CheckoutAuthMo
         }, 2000);
         return;
       }
-      
-      // Verify OTP via our custom endpoint
-      const response = await fetch('/api/auth/verify-otp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ 
-          phone: signupData.phone, 
-          otp: code,
-          accountData: {
-            email: signupData.email,
-            password: signupData.password,
-            first_name: signupData.firstName,
-            last_name: signupData.lastName,
+
+      const resData = await safeFetchJson<any>(
+        '/api/auth/verify-otp',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
             phone: signupData.phone,
-          }
-        }),
-      });
-      let resData;
-      try {
-        resData = await response.json();
-      } catch (e) {
-        throw new Error("Server returned an invalid response. Please try again.");
-      }
-      if (!response.ok) {
-        throw new Error(resData?.error || 'Failed to verify OTP');
-      }
+            otp: code,
+            accountData: {
+              email: signupData.email,
+              password: signupData.password,
+              first_name: signupData.firstName,
+              last_name: signupData.lastName,
+              phone: signupData.phone,
+            }
+          }),
+        },
+        { operation: 'otp' }
+      );
 
       if (resData.userId) {
         setUserId(resData.userId);
       }
 
-      // Auto login
       await supabase.auth.signInWithPassword({
         email: signupData.email,
         password: signupData.password
@@ -335,9 +349,13 @@ export function CheckoutAuthModal({ isOpen, onClose, onSuccess }: CheckoutAuthMo
         onSuccess();
         onClose();
       }, 2000);
-      
+
     } catch (err: any) {
-      setError(err.message || "Invalid or expired OTP");
+      const normalized = handleAppError(err, {
+        operation: 'otp',
+        fallbackMessage: "Invalid or expired verification code. Please try again.",
+      });
+      setError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }

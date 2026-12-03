@@ -6,7 +6,8 @@ import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, us
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { GripVertical, Eye, EyeOff, Plus, Trash2, Edit2, Check, X, Search } from 'lucide-react';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { notifyAppError, logClientDeveloperError } from '../../lib/errorHandling';
 
 export default function AdminHomepageManagerPage() {
   const [sections, setSections] = useState<HomepageSection[]>([]);
@@ -30,7 +31,7 @@ export default function AdminHomepageManagerPage() {
       .order('sort_order', { ascending: true });
     
     if (error) {
-      toast.error('Failed to load sections');
+      notifyAppError(error, { operation: 'general' });
     } else if (data) {
       const mappedSections = data.map((s: any) => ({
         ...s,
@@ -58,7 +59,7 @@ export default function AdminHomepageManagerPage() {
         
         // Fire and forget update
         supabase.from('homepage_sections').upsert(updates).then(({error}) => {
-            if(error) toast.error("Failed to reorder");
+            if(error) notifyAppError(error, { operation: 'general' });
         });
         
         return newArray;
@@ -88,9 +89,9 @@ export default function AdminHomepageManagerPage() {
       .single();
 
     if (error) {
-      toast.error('Failed to add section');
+      notifyAppError(error, { operation: 'general' });
     } else {
-      toast.success('Section added');
+      notify.success('Section added');
       const mapped = {
         ...data,
         name: data.name || data.title || '',
@@ -107,7 +108,7 @@ export default function AdminHomepageManagerPage() {
       .eq('id', id);
 
     if (error) {
-      toast.error('Failed to update status');
+      notifyAppError(error, { operation: 'general' });
     } else {
       setSections(sections.map(s => s.id === id ? { ...s, is_active: !currentStatus } : s));
     }
@@ -121,8 +122,9 @@ export default function AdminHomepageManagerPage() {
       .eq('id', id);
 
     if (error) {
-      toast.error('Failed to delete');
+      notifyAppError(error, { operation: 'general' });
     } else {
+      notify.success('Section deleted');
       setSections(sections.filter(s => s.id !== id));
       if (selectedSection?.id === id) setSelectedSection(null);
     }
@@ -143,9 +145,9 @@ export default function AdminHomepageManagerPage() {
       .eq('id', updated.id);
 
     if (error) {
-      toast.error('Failed to update section settings');
+      notifyAppError(error, { operation: 'general' });
     } else {
-      toast.success('Section updated');
+      notify.success('Section updated');
       setSections(sections.map(s => s.id === updated.id ? updated : s));
       setSelectedSection(updated);
     }
@@ -444,7 +446,9 @@ function ManualProductSelector({ sectionId }: { sectionId: string }) {
       .eq('section_id', sectionId)
       .order('sort_order', { ascending: true });
     
-    if (data) {
+    if (error) {
+      logClientDeveloperError(error, { operation: 'product_load' });
+    } else if (data) {
       setSelectedProducts(data);
     }
   };
@@ -457,13 +461,17 @@ function ManualProductSelector({ sectionId }: { sectionId: string }) {
       return;
     }
 
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('products')
       .select('id, name, price').limit(100)
       .ilike('name', `%${query}%`)
       .limit(5);
     
-    if (data) setSearchResults(data);
+    if (error) {
+      logClientDeveloperError(error, { operation: 'product_load' });
+    } else if (data) {
+      setSearchResults(data);
+    }
   };
 
   const addProduct = async (product: any) => {
@@ -475,7 +483,9 @@ function ManualProductSelector({ sectionId }: { sectionId: string }) {
         sort_order: selectedProducts.length
       });
     
-    if (!error) {
+    if (error) {
+      notifyAppError(error, { operation: 'general' });
+    } else {
       setSearchQuery('');
       setSearchResults([]);
       fetchSelectedProducts();
@@ -487,7 +497,11 @@ function ManualProductSelector({ sectionId }: { sectionId: string }) {
       .from('featured_products')
       .delete()
       .eq('id', id);
-    if (!error) fetchSelectedProducts();
+    if (error) {
+      notifyAppError(error, { operation: 'general' });
+    } else {
+      fetchSelectedProducts();
+    }
   };
 
   return (

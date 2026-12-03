@@ -6,6 +6,7 @@ import { Loader2, Search, ChevronRight, ChevronLeft, Package } from "lucide-reac
 import { supabase } from "../lib/supabase";
 import { motion } from "framer-motion";
 import { OptimizedImage } from "../components/ui/OptimizedImage";
+import { CUSTOMER_MESSAGES, logClientDeveloperError } from "../lib/errorHandling";
 
 // A component for the horizontally scrollable section of subcategories
 const CategorySection = ({ parent, children }: { parent: any, children: any[] }) => {
@@ -176,60 +177,60 @@ const CategorySection = ({ parent, children }: { parent: any, children: any[] })
 export default function CategoriesPage() {
   const [categories, setCategories] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
-  useEffect(() => {
-    async function fetchCategories() {
-      try {
-        setLoading(true);
-        const { data, error } = await supabase
-          .from("categories")
-          .select('*')
-          .eq('is_active', true)
-          .order('name', { ascending: true });
-          
-        if (error) {
-          console.error("[Supabase Request Failed] CategoriesPage:", {
-            message: error.message,
-            code: error.code,
-            details: error.details,
-            hint: error.hint
-          });
-          throw error;
-        }
-        
-        if (data) {
-          const categoryIds = data.map(c => c.id);
-          let productsData = null;
-          if (categoryIds.length > 0) {
-            const { data: pData } = await supabase
-              .from("products")
-              .select("category_id")
-              .eq("is_active", true)
-              .in("category_id", categoryIds);
-            productsData = pData;
-          }
-            
-          const productCounts: Record<string, number> = {};
-          if (productsData) {
-            productsData.forEach(p => {
-              productCounts[p.category_id] = (productCounts[p.category_id] || 0) + 1;
-            });
-          }
+  const fetchCategories = async () => {
+    try {
+      setLoading(true);
+      setLoadError(null);
+      const { data, error } = await supabase
+        .from("categories")
+        .select('*')
+        .eq('is_active', true)
+        .order('name', { ascending: true });
 
-          const categoriesWithCounts = data.map(c => ({
-            ...c,
-            product_count: productCounts[c.id] || 0
-          }));
-
-          setCategories(categoriesWithCounts);
-        }
-      } catch (err) {
-        console.error("Error fetching categories:", err);
-      } finally {
-        setLoading(false);
+      if (error) {
+        const normalized = logClientDeveloperError(error, { operation: 'catalog_load' });
+        setLoadError(normalized.isNetworkError ? CUSTOMER_MESSAGES.network : CUSTOMER_MESSAGES.catalogLoad);
+        return;
       }
+
+      if (data) {
+        const categoryIds = data.map(c => c.id);
+        let productsData = null;
+        if (categoryIds.length > 0) {
+          const { data: pData } = await supabase
+            .from("products")
+            .select("category_id")
+            .eq("is_active", true)
+            .in("category_id", categoryIds);
+          productsData = pData;
+        }
+
+        const productCounts: Record<string, number> = {};
+        if (productsData) {
+          productsData.forEach(p => {
+            productCounts[p.category_id] = (productCounts[p.category_id] || 0) + 1;
+          });
+        }
+
+        const categoriesWithCounts = data.map(c => ({
+          ...c,
+          product_count: productCounts[c.id] || 0
+        }));
+
+        setCategories(categoriesWithCounts);
+      }
+    } catch (err) {
+      const normalized = logClientDeveloperError(err, { operation: 'catalog_load' });
+      setLoadError(normalized.customerMessage || CUSTOMER_MESSAGES.catalogLoad);
+    } finally {
+      setLoading(false);
     }
+  };
+
+  useEffect(() => {
     fetchCategories();
   }, []);
 
@@ -295,6 +296,18 @@ export default function CategoriesPage() {
         {loading ? (
           <div className="w-full flex items-center justify-center p-12">
             <Loader2 className="w-8 h-8 animate-spin text-[#E26A2C]" />
+          </div>
+        ) : loadError ? (
+          <div className="px-4 sm:px-6 lg:px-8">
+            <div className="w-full flex flex-col items-center justify-center p-12 bg-white rounded-2xl border border-[#E8DCC9]/50 shadow-sm text-center gap-4">
+              <p className="text-[#3A2418] text-lg font-medium">{loadError}</p>
+              <button
+                onClick={fetchCategories}
+                className="px-6 py-2.5 rounded-xl bg-[#C65A28] hover:bg-[#A0451C] text-white font-semibold text-sm transition-colors"
+              >
+                Try Again
+              </button>
+            </div>
           </div>
         ) : filteredHierarchy.length === 0 ? (
           <div className="px-4 sm:px-6 lg:px-8">

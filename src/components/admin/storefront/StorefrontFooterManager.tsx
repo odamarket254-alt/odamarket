@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
-import { toast } from "sonner";
+import { notify } from "../../../lib/notify";
+import { notifyAppError, logClientDeveloperError } from "../../../lib/errorHandling";
 import { supabase } from "../../../lib/supabase";
 import { Loader2 } from "lucide-react";
 
@@ -35,7 +36,7 @@ export function StorefrontFooterManager() {
         setFooterSettings(data.value);
       }
     } catch (error) {
-      console.error("Error fetching footer settings:", error);
+      logClientDeveloperError(error, { operation: "general" });
     } finally {
       setIsLoading(false);
     }
@@ -52,23 +53,25 @@ export function StorefrontFooterManager() {
         .single();
 
       if (existing) {
-        await supabase
+        const { error } = await supabase
           .from('settings')
           .update({ value: footerSettings })
           .eq('id', existing.id);
+        if (error) throw error;
       } else {
-        await supabase
+        const { error } = await supabase
           .from('settings')
           .insert({
             group_name: 'storefront',
             key: 'footer',
             value: footerSettings
           });
+        if (error) throw error;
       }
       
-      toast.success("Footer settings saved successfully.");
+      notify.success("Footer settings saved successfully.");
     } catch (error: any) {
-      toast.error(error.message || "Failed to save settings");
+      notifyAppError(error, { operation: "general" });
     } finally {
       setIsSaving(false);
     }

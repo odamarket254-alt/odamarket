@@ -2,7 +2,8 @@ import React, { useState, useEffect } from "react";
 import { MapPin, Plus, Edit2, Trash2, CheckCircle2 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuthStore } from "../../store/useAuthStore";
-import { toast } from "sonner";
+import { notify } from "../../lib/notify";
+import { CUSTOMER_MESSAGES, logClientDeveloperError, notifyAppError } from "../../lib/errorHandling";
 import { Input } from "../../components/ui/Input";
 
 interface Address {
@@ -72,7 +73,7 @@ export default function DeliveryAddressesPage() {
       }
       setAddresses(data || []);
     } catch (err: any) {
-      console.error("Error fetching addresses", err);
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsLoading(false);
     }
@@ -96,13 +97,17 @@ export default function DeliveryAddressesPage() {
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
 
     if (!formData.full_name.trim()) {
-      toast.error("Please enter a full name for the recipient");
+      notify.error("Please enter a full name for the recipient.");
       return;
     }
     if (!formData.phone.trim()) {
-      toast.error("Please enter a phone number");
+      notify.error("Please enter a phone number.");
       return;
     }
 
@@ -124,21 +129,20 @@ export default function DeliveryAddressesPage() {
           .eq('user_id', user.id);
         
         if (error) throw error;
-        toast.success("Address updated successfully");
+        notify.success("Address updated successfully");
       } else {
         const { error } = await supabase
           .from('delivery_addresses')
           .insert([{ ...formData, user_id: user.id }]);
         
         if (error) throw error;
-        toast.success("Address added successfully");
+        notify.success("Address added successfully");
       }
       setShowModal(false);
       resetForm();
       fetchAddresses();
     } catch (err: any) {
-      console.error("Failed to save address:", err);
-      toast.error(err.message || (err.code === '42P01' ? "Database schema needs update." : "Failed to save address"));
+      notifyAppError(err, { operation: 'general' });
     } finally {
       setIsLoading(false);
     }
@@ -146,6 +150,10 @@ export default function DeliveryAddressesPage() {
 
   const handleSetDefault = async (id: string) => {
     if (!user) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
     setIsLoading(true);
     try {
       await supabase
@@ -160,17 +168,20 @@ export default function DeliveryAddressesPage() {
         .eq('user_id', user.id);
 
       if (error) throw error;
-      toast.success("Default address updated");
+      notify.success("Default address updated");
       fetchAddresses();
     } catch (err) {
-      console.error(err);
-      toast.error("Failed to update default address");
+      notifyAppError(err, { operation: 'general' });
       setIsLoading(false);
     }
   };
 
   const handleDelete = async (id: string) => {
     if (!user || !window.confirm("Are you sure you want to delete this address?")) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
     setIsLoading(true);
     try {
       const { error } = await supabase
@@ -180,11 +191,10 @@ export default function DeliveryAddressesPage() {
         .eq('user_id', user.id);
 
       if (error) throw error;
-      toast.success("Address deleted");
+      notify.success("Address deleted");
       fetchAddresses();
     } catch (err) {
-      console.error(err);
-      toast.error("Failed to delete address");
+      notifyAppError(err, { operation: 'general' });
       setIsLoading(false);
     }
   };

@@ -10,7 +10,8 @@ import {
 import { Link } from 'react-router-dom';
 import { cn } from '../../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { notifyAppError } from '../../lib/errorHandling';
 import { format } from 'date-fns';
 import { BulkProductUploadModal } from '../../components/admin/products/BulkProductUploadModal';
 import { BulkProductEditModal } from '../../components/admin/products/BulkProductEditModal';
@@ -109,8 +110,7 @@ export default function AdminProductsPage() {
       setTotalCount(count || 0);
       
     } catch (error: any) {
-      console.error('Error fetching products:', JSON.stringify(error));
-      toast.error('Failed to load products');
+      notifyAppError(error, { operation: 'product_load' });
     } finally {
       setLoading(false);
     }
@@ -136,20 +136,20 @@ export default function AdminProductsPage() {
         if (!confirm(`Are you sure you want to delete ${selectedIds.length} products?`)) return;
         const { error } = await supabase.from('products').delete().in('id', selectedIds);
         if (error) throw error;
-        toast.success(`Deleted ${selectedIds.length} products`);
+        notify.success(`Deleted ${selectedIds.length} products`);
       } else if (action === 'archive') {
         const { error } = await supabase.from('products').update({ is_public: false, is_active: false }).in('id', selectedIds);
         if (error) throw error;
-        toast.success(`Archived ${selectedIds.length} products`);
+        notify.success(`Archived ${selectedIds.length} products`);
       } else if (action === 'active') {
         const { error } = await supabase.from('products').update({ is_public: true, is_active: true }).in('id', selectedIds);
         if (error) throw error;
-        toast.success(`Activated ${selectedIds.length} products`);
+        notify.success(`Activated ${selectedIds.length} products`);
       }
       setSelectedIds([]);
       fetchProducts();
     } catch (error: any) {
-      toast.error(error.message || 'Bulk action failed');
+      notifyAppError(error, { operation: 'general' });
     }
   };
 
@@ -176,9 +176,9 @@ export default function AdminProductsPage() {
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "Products");
       XLSX.writeFile(wb, "ODAMarket_Products_Export.xlsx");
-      toast.success("Products exported successfully");
+      notify.success("Products exported successfully");
     } catch (err: any) {
-      toast.error("Failed to export products: " + err.message);
+      notifyAppError(err, { operation: 'general' });
     }
   };
 

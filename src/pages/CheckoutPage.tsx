@@ -1,6 +1,14 @@
 import { OptimizedImage } from "../components/ui/OptimizedImage";
-import { toast } from "sonner";
 import { supabase } from "../lib/supabase";
+import {
+  CUSTOMER_MESSAGES,
+  PAYHERO_CUSTOMER_MESSAGES,
+  logClientDeveloperError,
+  mapPayHeroStatusToCustomerMessage,
+  normalizeError,
+  notifyAppError,
+} from "../lib/errorHandling";
+import { notify } from "../lib/notify";
 import { useState, useEffect } from "react";
 import { Input } from "../components/ui/Input";
 import { Label } from "../components/ui/Label";
@@ -81,6 +89,7 @@ export default function CheckoutPage() {
   const [stkPushSentPhone, setStkPushSentPhone] = useState<string | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [paymentPendingNotice, setPaymentPendingNotice] = useState<string | null>(null);
+  const [isVerificationDelayed, setIsVerificationDelayed] = useState<boolean>(false);
   const [resumedOrder, setResumedOrder] = useState<any | null>(null);
   const [resumedOrderItems, setResumedOrderItems] = useState<any[]>([]);
   const [isLoadingResumedOrder, setIsLoadingResumedOrder] = useState<boolean>(Boolean(resumeOrderId));
@@ -124,9 +133,10 @@ export default function CheckoutPage() {
           setIsSuccess(true);
           setPaymentError(null);
           setPaymentPendingNotice(null);
+          setIsVerificationDelayed(false);
           clearCart();
           window.sessionStorage.removeItem("oda_active_checkout_orderId");
-          toast.success("Your M-Pesa payment was confirmed!");
+          notify.success(PAYHERO_CUSTOMER_MESSAGES.successful);
         } else if (data.orderId) {
           setActivePendingOrderId(data.orderId);
           if (data.externalReference || data.paymentReference) {
@@ -135,12 +145,18 @@ export default function CheckoutPage() {
           if (data.payheroReference) {
             setActivePayheroReference(data.payheroReference);
           }
-          if (data.status === "processing" || data.paymentStatus === "processing") {
-            setPaymentPendingNotice(
-              data.message || "Your M-Pesa STK Push is awaiting confirmation. Click Check Status if you already entered your M-Pesa PIN."
-            );
+          if (data.verificationDelayed) {
+            setIsVerificationDelayed(true);
+            setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
+          } else if (data.status === "processing" || data.paymentStatus === "processing") {
+            setIsVerificationDelayed(false);
+            setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.processing);
+          } else if (data.status === "pending" || data.paymentStatus === "pending") {
+            setIsVerificationDelayed(false);
+            setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.pending);
           } else if (data.status === "cancelled" || data.status === "failed") {
-            setPaymentError(data.message || "Your previous M-Pesa payment attempt was not completed. You can safely retry below.");
+            setIsVerificationDelayed(false);
+            setPaymentError(mapPayHeroStatusToCustomerMessage(data.status, data.errorCode));
           }
         }
       } catch {
@@ -184,16 +200,14 @@ export default function CheckoutPage() {
             setIsSuccess(true);
             setPaymentError(null);
             setPaymentPendingNotice(null);
+            setIsVerificationDelayed(false);
             if (!resumedOrder) clearCart();
-            toast.success("M-Pesa payment verified! Your order has been placed.");
+            notify.success(PAYHERO_CUSTOMER_MESSAGES.successful);
           } else if (payload.new && (payload.new.payment_status === 'cancelled' || payload.new.payment_status === 'failed')) {
             setIsProcessing(false);
             setPaymentPendingNotice(null);
-            setPaymentError(
-              payload.new.payment_status === 'cancelled'
-                ? "M-Pesa payment prompt was cancelled on your phone. Click Retry Payment with M-Pesa when ready."
-                : "M-Pesa payment was not completed. Please check your balance and try again."
-            );
+            setIsVerificationDelayed(false);
+            setPaymentError(mapPayHeroStatusToCustomerMessage(payload.new.payment_status));
           }
         }
       )
@@ -388,14 +402,14 @@ export default function CheckoutPage() {
           setMpesaPhone(prev => prev || resumedPhone);
         }
         if (orderData.payment_status === "processing") {
-          setPaymentPendingNotice(
-            "An M-Pesa payment prompt is pending confirmation for this order. Click Check Status if you already entered your PIN."
-          );
+          setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.processing);
+        } else if (orderData.payment_status === "pending" && orderData.payhero_reference) {
+          setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.pending);
         }
       } catch (err) {
-        console.error("Failed to load pending order for payment completion:", err);
+        logClientDeveloperError(err, { operation: "order_load", orderId: resumeOrderId || undefined });
         if (!cancelled) {
-          setResumedOrderError("Unable to load your pending order details. Please try again.");
+          setResumedOrderError(CUSTOMER_MESSAGES.orderNotFound);
         }
       } finally {
         if (!cancelled) {
@@ -454,15 +468,27 @@ export default function CheckoutPage() {
     setPaymentPendingNotice(null);
     setMpesaPhoneError(null);
 
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setPaymentError(CUSTOMER_MESSAGES.network);
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
+    if (forceNewPrompt && isVerificationDelayed) {
+      setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
+      notify.info(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
+      return;
+    }
+
     const candidatePhone =
       mpesaPhone.trim() ||
       contactDetails.userPhone.trim() ||
       shippingDetails.recipientPhone.trim();
     const phoneCheck = normalizeKenyanPhone(candidatePhone);
     if (!phoneCheck.valid) {
-      const phoneMsg = phoneCheck.error || "Enter a valid Kenyan M-Pesa phone number (e.g. 0712345678).";
+      const phoneMsg = PAYHERO_CUSTOMER_MESSAGES.invalidPhone;
       setMpesaPhoneError(phoneMsg);
-      toast.error(phoneMsg);
+      notify.error(phoneMsg);
       return;
     }
 
@@ -470,16 +496,20 @@ export default function CheckoutPage() {
     setLoadingText("Preparing your ODA Market order...");
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const { data: { session }, error: sessionErr } = await supabase.auth.getSession();
 
-      if (!session) {
-        toast.error("Please login to place an order");
+      if (sessionErr || !session?.access_token) {
+        if (sessionErr) {
+          logClientDeveloperError(sessionErr, { operation: "session" });
+        }
+        setPaymentError(CUSTOMER_MESSAGES.sessionExpired);
+        notify.warning(CUSTOMER_MESSAGES.sessionExpired);
         setIsProcessing(false);
         return;
       }
 
       if (!resumedOrder && (!items || items.length === 0)) {
-        toast.error("Your cart is empty. Please add items before placing an order.");
+        notify.error("Your cart is empty. Please add items before placing an order.");
         setIsProcessing(false);
         return;
       }
@@ -517,7 +547,23 @@ export default function CheckoutPage() {
 
         const orderData = await orderRes.json().catch(() => null);
         if (!orderRes.ok || !orderData?.orderId) {
-          throw new Error(orderData?.error || 'Failed to create order. Please try again.');
+          const normalizedOrderErr = normalizeError(
+            {
+              message: orderData?.error || orderData?.message || `HTTP ${orderRes.status}`,
+              code: orderData?.errorCode || `HTTP_${orderRes.status}`,
+              status: orderRes.status
+            },
+            { operation: 'order_create', httpStatus: orderRes.status }
+          );
+          logClientDeveloperError(orderData || new Error(`Checkout failed (${orderRes.status})`), {
+            operation: 'order_create',
+            httpStatus: orderRes.status,
+            requestId: orderData?.requestId,
+          });
+          setPaymentError(normalizedOrderErr.customerMessage);
+          notify.error(normalizedOrderErr.customerMessage);
+          setIsProcessing(false);
+          return;
         }
 
         if (orderData.alreadyPaid) {
@@ -534,8 +580,9 @@ export default function CheckoutPage() {
           });
           setIsProcessing(false);
           setIsSuccess(true);
+          setIsVerificationDelayed(false);
           clearCart();
-          toast.success("Order has already been confirmed as paid!");
+          notify.success(PAYHERO_CUSTOMER_MESSAGES.successful);
           return;
         }
 
@@ -566,10 +613,37 @@ export default function CheckoutPage() {
 
       const initData = await initRes.json().catch(() => null);
       if (!initRes.ok || !initData?.success) {
-        const initErrMsg = initData?.error || "Unable to send M-Pesa STK Push. Please check your phone number and try again.";
-        setPaymentError(initErrMsg);
+        logClientDeveloperError(initData || new Error(`PayHero initiate failed (${initRes.status})`), {
+          operation: 'payment_initiate',
+          httpStatus: initRes.status,
+          orderId: currentOrderId || undefined,
+          requestId: initData?.requestId,
+        });
+
+        if (initRes.status === 401 || initData?.errorCode === 'SESSION_EXPIRED') {
+          setPaymentError(CUSTOMER_MESSAGES.sessionExpired);
+          notify.warning(CUSTOMER_MESSAGES.sessionExpired);
+          setIsProcessing(false);
+          return;
+        }
+
+        if (initData?.verificationDelayed) {
+          setIsVerificationDelayed(true);
+          setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
+          notify.info(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
+          setIsProcessing(false);
+          return;
+        }
+
+        const safeInitErr = initData?.errorCode
+          ? mapPayHeroStatusToCustomerMessage('failed', initData.errorCode)
+          : normalizeError(
+              { message: initData?.error || initData?.message, status: initRes.status },
+              { operation: 'payment_initiate', httpStatus: initRes.status }
+            ).customerMessage;
+        setPaymentError(safeInitErr);
+        notify.error(safeInitErr);
         setIsProcessing(false);
-        toast.error(initErrMsg);
         return;
       }
 
@@ -587,8 +661,9 @@ export default function CheckoutPage() {
         });
         setIsProcessing(false);
         setIsSuccess(true);
+        setIsVerificationDelayed(false);
         if (!resumedOrder) clearCart();
-        toast.success("Payment verified! Your order has been placed.");
+        notify.success(PAYHERO_CUSTOMER_MESSAGES.successful);
         return;
       }
 
@@ -600,9 +675,10 @@ export default function CheckoutPage() {
       setActivePaymentReference(authoritativeExtRef);
       setActivePayheroReference(authoritativeHeroRef);
       setStkPushSentPhone(targetPhoneDisplay);
+      setIsVerificationDelayed(false);
 
-      toast.info(`M-Pesa prompt sent to ${targetPhoneDisplay}. Enter your M-Pesa PIN on your phone.`);
-      setLoadingText(`M-Pesa STK Push sent to ${targetPhoneDisplay}. Check your phone and enter your M-Pesa PIN...`);
+      notify.info(PAYHERO_CUSTOMER_MESSAGES.pending);
+      setLoadingText(PAYHERO_CUSTOMER_MESSAGES.pending);
 
       // 3. Poll server-side authoritative verification (/api/checkout/verify -> PayHero /api/v2/transaction-status)
       const maxAttempts = 15;
@@ -611,6 +687,14 @@ export default function CheckoutPage() {
       const pollVerify = async (): Promise<void> => {
         attempt++;
         try {
+          if (typeof navigator !== "undefined" && navigator.onLine === false) {
+            setIsProcessing(false);
+            setIsVerificationDelayed(true);
+            setPaymentPendingNotice(CUSTOMER_MESSAGES.network);
+            notify.warning(CUSTOMER_MESSAGES.network);
+            return;
+          }
+
           const { data: dbOrder } = await supabase
             .from('orders')
             .select('*')
@@ -632,8 +716,9 @@ export default function CheckoutPage() {
             setIsSuccess(true);
             setPaymentError(null);
             setPaymentPendingNotice(null);
+            setIsVerificationDelayed(false);
             if (!resumedOrder) clearCart();
-            toast.success("M-Pesa payment verified! Order placed successfully.");
+            notify.success(PAYHERO_CUSTOMER_MESSAGES.successful);
             return;
           }
 
@@ -653,57 +738,86 @@ export default function CheckoutPage() {
 
           const verifyData = await verifyResponse.json().catch(() => null);
 
+          if (verifyResponse.status === 401 || verifyData?.errorCode === 'SESSION_EXPIRED') {
+            setIsProcessing(false);
+            setPaymentError(CUSTOMER_MESSAGES.sessionExpired);
+            notify.warning(CUSTOMER_MESSAGES.sessionExpired);
+            return;
+          }
+
           if (verifyData?.success && verifyData?.status === 'paid') {
             setConfirmedOrder(verifyData);
             setIsProcessing(false);
             setIsSuccess(true);
             setPaymentError(null);
             setPaymentPendingNotice(null);
+            setIsVerificationDelayed(false);
             if (!resumedOrder) clearCart();
-            toast.success("M-Pesa payment verified! Order placed successfully.");
+            notify.success(PAYHERO_CUSTOMER_MESSAGES.successful);
             return;
           }
 
           if (verifyData?.status === 'cancelled') {
-            const cancelMsg = verifyData?.message || "M-Pesa payment prompt was cancelled on your phone. You can retry whenever ready.";
+            const cancelMsg = PAYHERO_CUSTOMER_MESSAGES.cancelled;
             setPaymentError(cancelMsg);
             setPaymentPendingNotice(null);
+            setIsVerificationDelayed(false);
             setIsProcessing(false);
             setIsSuccess(false);
-            toast.error(cancelMsg);
+            notify.error(cancelMsg);
             return;
           }
 
-          if (verifyData?.retryable || verifyData?.status === 'processing' || verifyData?.status === 'pending') {
+          if (verifyData?.verificationDelayed) {
             if (attempt < maxAttempts) {
-              setLoadingText(`Waiting for M-Pesa PIN confirmation on ${targetPhoneDisplay}... (${attempt}/${maxAttempts})`);
+              setLoadingText(PAYHERO_CUSTOMER_MESSAGES.processing);
               await new Promise((resolve) => setTimeout(resolve, 3000));
               return pollVerify();
             }
             setIsProcessing(false);
             setIsSuccess(false);
-            setPaymentPendingNotice(
-              `Your M-Pesa payment prompt was sent to ${targetPhoneDisplay} and is awaiting final Safaricom confirmation. If you already entered your M-Pesa PIN, click "Check M-Pesa Payment Status" below — do not pay again.`
-            );
+            setIsVerificationDelayed(true);
+            setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
             return;
           }
 
-          const failMsg = verifyData?.message || "Payment could not be completed. Your M-Pesa account was not charged.";
+          if (verifyData?.retryable || verifyData?.status === 'processing' || verifyData?.status === 'pending') {
+            if (attempt < maxAttempts) {
+              setLoadingText(
+                verifyData?.status === 'processing'
+                  ? PAYHERO_CUSTOMER_MESSAGES.processing
+                  : PAYHERO_CUSTOMER_MESSAGES.pending
+              );
+              await new Promise((resolve) => setTimeout(resolve, 3000));
+              return pollVerify();
+            }
+            setIsProcessing(false);
+            setIsSuccess(false);
+            setIsVerificationDelayed(true);
+            setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
+            return;
+          }
+
+          const failMsg = mapPayHeroStatusToCustomerMessage(verifyData?.status || 'failed', verifyData?.errorCode);
           setPaymentError(failMsg);
+          setIsVerificationDelayed(false);
           setIsProcessing(false);
           setIsSuccess(false);
-          toast.error(failMsg);
+          notify.error(failMsg);
         } catch (pollErr: any) {
-          console.error("PayHero verification polling error:", pollErr);
+          logClientDeveloperError(pollErr, {
+            operation: 'payment_verify',
+            orderId: currentOrderId || undefined,
+            transactionRef: authoritativeHeroRef || authoritativeExtRef || undefined,
+          });
           if (attempt < maxAttempts) {
             await new Promise((resolve) => setTimeout(resolve, 3000));
             return pollVerify();
           }
           setIsProcessing(false);
           setIsSuccess(false);
-          setPaymentPendingNotice(
-            "Verification is taking longer than expected. If your M-Pesa payment went through, click Check M-Pesa Payment Status below."
-          );
+          setIsVerificationDelayed(true);
+          setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
         }
       };
 
@@ -711,27 +825,30 @@ export default function CheckoutPage() {
       await new Promise((resolve) => setTimeout(resolve, 3500));
       await pollVerify();
     } catch (err: any) {
-      console.error("Checkout submission error:", err);
-      const rawMsg = String(err?.message || "");
-      const isSyntaxOrPatternErr = rawMsg.includes("did not match the expected pattern") || rawMsg.includes("SyntaxError");
-      const displayErr = isSyntaxOrPatternErr
-        ? "Checkout encountered a temporary browser communication issue. Please retry placing your order."
-        : (rawMsg || "Checkout failed. Please try again.");
-      setPaymentError(displayErr);
-      toast.error(displayErr);
+      const normalized = logClientDeveloperError(err, {
+        operation: 'order_create',
+        orderId: activePendingOrderId || undefined,
+      });
+      setPaymentError(normalized.customerMessage);
+      notify.error(normalized.customerMessage);
       setIsProcessing(false);
     }
   };
 
   const handleCheckPendingStatus = async () => {
     if (!activePendingOrderId) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
+
     setIsProcessing(true);
-    setLoadingText("Checking M-Pesa payment status with PayHero...");
+    setLoadingText(CUSTOMER_MESSAGES.paymentPending);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const { data: { session }, error: sessionErr } = await supabase.auth.getSession();
       const token = session?.access_token;
-      if (!token) {
-        toast.error("Please sign in to verify your payment status.");
+      if (sessionErr || !token) {
+        notify.warning(CUSTOMER_MESSAGES.sessionExpired);
         setIsProcessing(false);
         return;
       }
@@ -757,8 +874,9 @@ export default function CheckoutPage() {
         setIsSuccess(true);
         setPaymentError(null);
         setPaymentPendingNotice(null);
+        setIsVerificationDelayed(false);
         if (!resumedOrder) clearCart();
-        toast.success("M-Pesa payment verified! Your order has been placed.");
+        notify.success(PAYHERO_CUSTOMER_MESSAGES.successful);
         return;
       }
 
@@ -777,33 +895,52 @@ export default function CheckoutPage() {
       });
 
       const verifyData = await verifyRes.json().catch(() => ({}));
+      if (verifyRes.status === 401 || verifyData?.errorCode === 'SESSION_EXPIRED') {
+        setIsProcessing(false);
+        notify.warning(CUSTOMER_MESSAGES.sessionExpired);
+        return;
+      }
+
       if (verifyData?.success && verifyData?.status === 'paid') {
         setConfirmedOrder(verifyData);
         setIsProcessing(false);
         setIsSuccess(true);
         setPaymentError(null);
         setPaymentPendingNotice(null);
+        setIsVerificationDelayed(false);
         if (!resumedOrder) clearCart();
-        toast.success("Payment confirmed! Your order is being processed.");
+        notify.success(PAYHERO_CUSTOMER_MESSAGES.successful);
+        return;
+      }
+
+      if (verifyData?.verificationDelayed) {
+        setIsProcessing(false);
+        setIsVerificationDelayed(true);
+        setPaymentPendingNotice(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
+        notify.info(PAYHERO_CUSTOMER_MESSAGES.verificationDelayed);
         return;
       }
 
       if (verifyData?.retryable || verifyData?.status === 'processing' || verifyData?.status === 'pending') {
         setIsProcessing(false);
-        setPaymentPendingNotice(
-          verifyData?.message || "Payment is still awaiting confirmation from Safaricom M-Pesa. Please check your phone or try again shortly."
-        );
-        toast.info("M-Pesa payment is still awaiting confirmation.");
+        setIsVerificationDelayed(false);
+        const msg = mapPayHeroStatusToCustomerMessage(verifyData?.status || 'pending');
+        setPaymentPendingNotice(msg);
+        notify.info(msg);
         return;
       }
 
       setPaymentPendingNotice(null);
-      setPaymentError(verifyData?.message || "Payment was not completed. Your M-Pesa account was not charged.");
+      setIsVerificationDelayed(false);
+      setPaymentError(mapPayHeroStatusToCustomerMessage(verifyData?.status || 'failed', verifyData?.errorCode));
       setIsProcessing(false);
     } catch (e: any) {
-      console.error("Check status error:", e);
       setIsProcessing(false);
-      toast.error("Could not reach verification server. Please try again in a few moments.");
+      notifyAppError(e, {
+        operation: 'payment_verify',
+        orderId: activePendingOrderId,
+        fallbackMessage: PAYHERO_CUSTOMER_MESSAGES.verificationDelayed,
+      });
     }
   };
 
@@ -943,20 +1080,23 @@ export default function CheckoutPage() {
     if (!receiptData) return;
     setIsDownloadingPdf(true);
     try {
-      toast.loading("Generating high-resolution digital receipt PDF...", { id: "pdf-gen" });
+      notify.loading("Generating digital receipt PDF...", { id: "pdf-gen" });
       const success = await downloadDigitalReceiptPdf(
         "receipt-printable-container",
         receiptData,
         `ODA-Market-Receipt-${receiptData.order_number}.pdf`
       );
       if (success) {
-        toast.success("Digital receipt PDF downloaded successfully!", { id: "pdf-gen" });
+        notify.success("Digital receipt downloaded.", { id: "pdf-gen" });
       } else {
-        toast.error("Failed to generate PDF. Please try again or use Print.", { id: "pdf-gen" });
+        notify.error("We couldn't generate your PDF receipt. Please try again or use Print.", { id: "pdf-gen" });
       }
     } catch (err) {
-      console.error("PDF generation error:", err);
-      toast.error("Failed to download PDF receipt.", { id: "pdf-gen" });
+      notifyAppError(err, {
+        operation: "general",
+        toastId: "pdf-gen",
+        fallbackMessage: "We couldn't download your PDF receipt. Please try again.",
+      });
     } finally {
       setIsDownloadingPdf(false);
     }
@@ -964,13 +1104,15 @@ export default function CheckoutPage() {
 
   const handlePrintReceipt = () => {
     try {
-      toast.info("Preparing digital receipt for printing...");
+      notify.info("Preparing your receipt for printing...");
       setTimeout(() => {
         window.print();
       }, 250);
     } catch (err) {
-      console.error("Print error:", err);
-      toast.error("Failed to initiate printing. Please check your browser print settings.");
+      notifyAppError(err, {
+        operation: "general",
+        fallbackMessage: "We couldn't start printing. Please check your print settings.",
+      });
     }
   };
 
@@ -986,15 +1128,19 @@ export default function CheckoutPage() {
 
   const handleResendReceiptEmail = async () => {
     if (!confirmedOrder?.order?.id) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      notify.warning(CUSTOMER_MESSAGES.network);
+      return;
+    }
     setIsResendingEmail(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const token = session?.access_token;
       if (!token) {
-        toast.error("Please login to resend email receipt.");
+        notify.warning(CUSTOMER_MESSAGES.sessionExpired);
         return;
       }
-      toast.loading("Dispatching digital receipt to your inbox...", { id: "email-resend" });
+      notify.loading("Sending your digital receipt...", { id: "email-resend" });
       const res = await fetch("/api/checkout/resend-receipt-email", {
         method: "POST",
         headers: {
@@ -1014,13 +1160,20 @@ export default function CheckoutPage() {
       }
       if (res.ok && data?.success) {
         setEmailStatusMessage(`Receipt sent to ${data.recipient || "your email"}`);
-        toast.success(`Digital receipt dispatched to ${data.recipient || "your email"} via Resend!`, { id: "email-resend" });
+        notify.success(`Digital receipt sent to ${data.recipient || "your email"}.`, { id: "email-resend" });
       } else {
-        toast.error(data?.error || "Failed to dispatch receipt email.", { id: "email-resend" });
+        const normalized = normalizeError(
+          { message: data?.error, code: data?.errorCode, status: res.status },
+          { operation: "notification", httpStatus: res.status }
+        );
+        notify.error(normalized.customerMessage, { id: "email-resend" });
       }
     } catch (err: any) {
-      console.error("Resend email error:", err);
-      toast.error("Network error sending receipt email.", { id: "email-resend" });
+      notifyAppError(err, {
+        operation: "notification",
+        toastId: "email-resend",
+        fallbackMessage: CUSTOMER_MESSAGES.general,
+      });
     } finally {
       setIsResendingEmail(false);
     }
@@ -1039,11 +1192,11 @@ export default function CheckoutPage() {
           a.download = `ODA-Market-Receipt-${orderNumber}.png`;
           a.click();
         } catch (imgErr) {
-          console.warn("Could not capture PNG for WhatsApp:", imgErr);
+          logClientDeveloperError(imgErr, { operation: "general" });
         }
       }
 
-      toast.success("Opening WhatsApp with your receipt...", { duration: 3000 });
+      notify.success("Opening WhatsApp with your receipt...", { duration: 3000 });
       setTimeout(() => {
         const text = `Hello ODA Market, I have completed payment for Order ${orderNumber}. Please find my order receipt details.`;
         const waUrl = getWhatsAppUrl(text);
@@ -1055,9 +1208,11 @@ export default function CheckoutPage() {
         a.click();
         document.body.removeChild(a);
       }, 1000);
-    } catch(e) {
-      console.error(e);
-      toast.error("Failed to generate WhatsApp link");
+    } catch (e) {
+      notifyAppError(e, {
+        operation: "general",
+        fallbackMessage: "We couldn't open WhatsApp right now. Please try again.",
+      });
     } finally {
       setIsGeneratingWA(false);
     }
@@ -1630,25 +1785,27 @@ export default function CheckoutPage() {
             {/* Place Order or Check Status Button */}
             {paymentPendingNotice ? (
               <div className="space-y-3">
-                <button 
+                <button
                   onClick={handleCheckPendingStatus}
                   disabled={isProcessing}
                   className="w-full h-[64px] bg-amber-600 hover:bg-amber-700 text-white rounded-[16px] font-bold text-[18px] flex items-center justify-center gap-3 transition-colors shadow-lg shadow-amber-600/20 hover:scale-[1.01] transform duration-300 disabled:opacity-70 disabled:hover:scale-100"
                 >
                   <RefreshCw className={`w-6 h-6 ${isProcessing ? 'animate-spin' : ''}`} /> Check M-Pesa Payment Status
                 </button>
-                <div className="text-center">
-                  <button
-                    onClick={() => {
-                      setPaymentPendingNotice(null);
-                      setPaymentError(null);
-                      handlePlaceOrder(true);
-                    }}
-                    className="text-xs text-[#6B7280] hover:text-[#C65A28] underline transition-colors"
-                  >
-                    Didn&apos;t receive STK prompt? Start a fresh M-Pesa payment
-                  </button>
-                </div>
+                {!isVerificationDelayed && (
+                  <div className="text-center">
+                    <button
+                      onClick={() => {
+                        setPaymentPendingNotice(null);
+                        setPaymentError(null);
+                        handlePlaceOrder(true);
+                      }}
+                      className="text-xs text-[#6B7280] hover:text-[#C65A28] underline transition-colors"
+                    >
+                      Didn&apos;t receive STK prompt? Start a fresh M-Pesa payment
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <button 

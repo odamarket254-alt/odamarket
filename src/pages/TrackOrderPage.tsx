@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { Package, Search, ChevronRight, CheckCircle2, Clock, Truck, FileText, AlertCircle, MapPin, XCircle } from "lucide-react";
-import { toast } from "sonner";
+import { CUSTOMER_MESSAGES, handleAppError, logClientDeveloperError } from "../lib/errorHandling";
 import { format } from "date-fns";
 import { OptimizedImage } from "../components/ui/OptimizedImage";
 
@@ -19,6 +19,11 @@ export default function TrackOrderPage() {
   const executeTracking = async (searchId: string) => {
     const rawId = (searchId || "").trim();
     if (!rawId) return;
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setError(CUSTOMER_MESSAGES.network);
+      return;
+    }
 
     setIsLoading(true);
     setError("");
@@ -37,29 +42,32 @@ export default function TrackOrderPage() {
       let data: any = null;
 
       if (uuidToQuery) {
-        const { data: foundOrder } = await supabase
+        const { data: foundOrder, error: lookupErr } = await supabase
           .from("orders")
           .select("*")
           .eq("id", uuidToQuery)
           .maybeSingle();
+        if (lookupErr) throw lookupErr;
         data = foundOrder;
       } else {
         // Search by notes or order reference
-        const { data: foundOrder } = await supabase
+        const { data: foundOrder, error: searchErr } = await supabase
           .from("orders")
           .select("*")
           .or(`order_number.ilike.%${cleanId}%,notes.ilike.%${cleanId}%`)
           .limit(1)
           .maybeSingle();
+        if (searchErr) throw searchErr;
         data = foundOrder;
 
-        // If not found by notes and short hex ID, search by ID prefix using RPC or list
+        // If not found by notes and short hex ID, search by ID prefix
         if (!data && cleanId.length >= 6) {
-          const { data: recentOrders } = await supabase
+          const { data: recentOrders, error: recentErr } = await supabase
             .from("orders")
             .select("*")
             .order("created_at", { ascending: false })
             .limit(100);
+          if (recentErr) throw recentErr;
 
           if (recentOrders) {
             data = recentOrders.find((o: any) => 
@@ -71,19 +79,19 @@ export default function TrackOrderPage() {
       }
 
       if (!data) {
-        setError("Order not found. Please enter a valid full Order ID or Order Number.");
+        setError("Order not found. Please enter a valid Order ID or Order Number.");
         setIsLoading(false);
         return;
       }
       
       if (data.payment_status === 'failed') {
-        setError("This order's payment failed. You can retry payment from My Orders or place a new order.");
+        setError("This order's payment could not be completed. You can try again from My Orders or place a new order.");
         setIsLoading(false);
         return;
       }
 
       if (data.payment_status === 'cancelled') {
-        setError("This order's M-Pesa payment prompt was cancelled. You can complete payment from My Orders.");
+        setError("This order's M-Pesa payment was cancelled. You can complete payment from My Orders.");
         setIsLoading(false);
         return;
       }
@@ -97,18 +105,22 @@ export default function TrackOrderPage() {
       setOrder(data);
 
       // Fetch items
-      const { data: items } = await supabase
+      const { data: items, error: itemsErr } = await supabase
         .from("order_items")
         .select("*")
         .eq("order_id", data.id);
-        
-      if (items) {
+      if (itemsErr) {
+        logClientDeveloperError(itemsErr, { operation: "order_load", orderId: data.id });
+      } else if (items) {
         setOrderItems(items);
       }
 
     } catch (err: any) {
-      console.error(err);
-      setError("An error occurred while tracking your order.");
+      const normalized = handleAppError(err, {
+        operation: "order_load",
+        fallbackMessage: CUSTOMER_MESSAGES.general,
+      });
+      setError(normalized.customerMessage);
     } finally {
       setIsLoading(false);
     }

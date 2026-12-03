@@ -9,7 +9,8 @@ import {
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Badge } from '../../components/ui/Badge';
-import { toast } from 'sonner';
+import { notify } from '../../lib/notify';
+import { notifyAppError } from '../../lib/errorHandling';
 import { cn } from '../../lib/utils';
 import { Category, CategoryTreeItem } from '../../types/category';
 import { getCategories, deleteCategory, updateCategory } from '../../lib/api/categories';
@@ -55,10 +56,10 @@ export default function AdminCategoriesPage() {
     mutationFn: deleteCategory,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['categories'] });
-      toast.success('Category deleted successfully');
+      notify.success('Category deleted successfully');
     },
     onError: (error: any) => {
-      toast.error(error.message || 'Failed to delete category');
+      notifyAppError(error, { operation: 'general' });
     }
   });
   
@@ -76,10 +77,10 @@ export default function AdminCategoriesPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['categories'] });
-      toast.success('Category moved successfully');
+      notify.success('Category moved successfully');
     },
     onError: (error: any) => {
-      toast.error(error.message || 'Failed to move category');
+      notifyAppError(error, { operation: 'general' });
     }
   });
 
@@ -129,7 +130,7 @@ export default function AdminCategoriesPage() {
     if (draggedCat && targetCat) {
       // Basic prevent dragging into own children (recursive check ideally, but we'll do simple check here)
       if (targetCat.parent_id === draggedCat.id) {
-        toast.error("Cannot move a category inside its own child");
+        notify.error("Cannot move a category inside its own child");
         setDragOverId(null);
         setDragPosition(null);
         return;
@@ -176,7 +177,7 @@ export default function AdminCategoriesPage() {
 
   const handleDelete = (category: Category) => {
     if (categories.some(c => c.parent_id === category.id)) {
-      toast.error('Cannot delete category with subcategories. Delete or move them first.');
+      notify.error('Cannot delete category with subcategories. Delete or move them first.');
       return;
     }
     if (confirm(`Are you sure you want to delete ${category.name}?`)) {

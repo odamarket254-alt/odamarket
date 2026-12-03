@@ -13,6 +13,8 @@ import {
   sendLoginOtpEmail,
   getCandidateResendApiKeys
 } from '../emailService.js';
+import { sendSafeApiError, logServerError } from './apiErrorHandler.js';
+import { CUSTOMER_MESSAGES, normalizeError } from '../src/lib/errorMapper.js';
 
 const router = express.Router();
 
@@ -130,7 +132,13 @@ router.post('/register-step1', async (req, res) => {
            phone_verified: false,
          }
        });
-       if (updateError) return res.status(400).json({ error: updateError.message });
+       if (updateError) {
+         return sendSafeApiError(res, updateError, {
+           operation: 'register',
+           httpStatus: 400,
+           customerMessage: CUSTOMER_MESSAGES.general,
+         });
+       }
        
        await supabaseAdmin.from('profiles').update({ phone: formattedPhone }).eq('id', userId);
     } else {
@@ -150,7 +158,10 @@ router.post('/register-step1', async (req, res) => {
         }
       });
       if (authError) {
-         return res.status(400).json({ error: authError.message });
+         return sendSafeApiError(res, authError, {
+           operation: 'register',
+           httpStatus: 400,
+         });
       }
       userId = authData.user.id;
     }
@@ -170,20 +181,28 @@ router.post('/register-step1', async (req, res) => {
     }, { onConflict: 'phone' });
 
     if (dbError) {
-      console.error('Supabase Error saving OTP:', dbError.message);
-      return res.status(500).json({ error: 'Failed to create account due to database error.' });
+      return sendSafeApiError(res, dbError, {
+        operation: 'register',
+        httpStatus: 500,
+        customerMessage: 'We could not complete your registration right now. Please try again.',
+      });
     }
 
     const smsResult = await sendOTP(formattedPhone, otp);
     if (!smsResult.success) {
-      console.error('Failed to send OTP SMS:', smsResult.error);
-      return res.status(500).json({ error: 'Failed to send OTP via SMS. Please try again.', details: smsResult.error });
+      logServerError('error', new Error(String(smsResult.error || 'SMS OTP send failed')), {
+        operation: 'otp',
+        httpStatus: 500,
+      });
+      return res.status(500).json({ error: 'We could not send your verification code right now. Please try again.' });
     }
 
     res.status(200).json({ success: true, userId: userId });
   } catch (error) {
-    console.error('Failed to register step 1:', error);
-    res.status(500).json({ error: 'Failed to create account.' });
+    return sendSafeApiError(res, error, {
+      operation: 'register',
+      customerMessage: 'We could not complete your registration right now. Please try again.',
+    });
   }
 });
 
@@ -239,22 +258,30 @@ router.post('/send-otp', async (req, res) => {
     }, { onConflict: 'phone' });
 
     if (dbError) {
-      console.error('Supabase Error saving OTP:', dbError.message);
-      return res.status(500).json({ error: 'Failed to send OTP due to database error. Please try again.' });
+      return sendSafeApiError(res, dbError, {
+        operation: 'otp',
+        httpStatus: 500,
+        customerMessage: 'We could not send your verification code right now. Please try again.',
+      });
     }
 
     requestLimits.set(formattedPhone, now);
 
     const smsResult = await sendOTP(formattedPhone, otp);
     if (!smsResult.success) {
-      console.error('Failed to send OTP SMS:', smsResult.error);
-      return res.status(500).json({ error: 'Failed to send OTP via SMS. Please try again.', details: smsResult.error });
+      logServerError('error', new Error(String(smsResult.error || 'SMS OTP send failed')), {
+        operation: 'otp',
+        httpStatus: 500,
+      });
+      return res.status(500).json({ error: 'We could not send your verification code right now. Please try again.' });
     }
 
-    res.status(200).json({ success: true, message: 'OTP sent successfully' });
+    res.status(200).json({ success: true, message: 'Verification code sent successfully.' });
   } catch (error) {
-    console.error('Failed to send OTP:', error);
-    res.status(500).json({ error: 'Failed to send OTP. Please try again.' });
+    return sendSafeApiError(res, error, {
+      operation: 'otp',
+      customerMessage: 'We could not send your verification code right now. Please try again.',
+    });
   }
 });
 
@@ -495,11 +522,15 @@ router.post('/register-complete', async (req, res) => {
       );
 
       if (!existingUser) {
-        return res.status(400).json({ error: signupLinkError?.message || 'Failed to create account.' });
+        return sendSafeApiError(res, signupLinkError || new Error('Signup failed'), {
+          operation: 'register',
+          httpStatus: 400,
+          customerMessage: 'We could not create your account right now. Please check your details and try again.',
+        });
       }
 
       if (existingUser.email_confirmed_at) {
-        return res.status(400).json({ error: 'Email is already registered.' });
+        return res.status(400).json({ error: 'An account with this email already exists. Try signing in instead.' });
       }
 
       userId = existingUser.id;
@@ -524,7 +555,7 @@ router.post('/register-complete', async (req, res) => {
     }
 
     if (!userId) {
-      return res.status(400).json({ error: 'Failed to create user in Supabase Auth.' });
+      return res.status(400).json({ error: 'We could not create your account right now. Please try again.' });
     }
 
     // Ensure profile row has updated name & phone
@@ -599,8 +630,10 @@ router.post('/register-complete', async (req, res) => {
       templateId: emailRes.templateId
     });
   } catch (error: any) {
-    console.error('Failed to complete registration:', error);
-    return res.status(500).json({ error: error?.message || 'Failed to create account.' });
+    return sendSafeApiError(res, error, {
+      operation: 'register',
+      customerMessage: 'We could not complete your registration right now. Please try again.',
+    });
   }
 });
 
@@ -648,15 +681,20 @@ router.post('/save-address', async (req, res) => {
       });
 
       if (addressError) {
-        console.warn('[Address] Warning inserting delivery address:', addressError.message);
-        return res.status(400).json({ error: addressError.message });
+        return sendSafeApiError(res, addressError, {
+          operation: 'address_save',
+          httpStatus: 400,
+          customerMessage: 'We could not save your delivery address. Please check your details and try again.',
+        });
       }
     }
 
     res.status(200).json({ success: true });
   } catch (err: any) {
-    console.error('[Address] Failed to save address:', err);
-    res.status(500).json({ error: 'Failed to save address.' });
+    return sendSafeApiError(res, err, {
+      operation: 'address_save',
+      customerMessage: 'We could not save your delivery address. Please try again.',
+    });
   }
 });
 
@@ -669,7 +707,7 @@ router.post('/send-registration-email', async (req, res) => {
   try {
     const { userId, email, name, firstName, lastName } = req.body || {};
     if (!userId && !email) {
-      return res.status(400).json({ success: false, error: 'userId or email is required' });
+      return res.status(400).json({ success: false, error: 'Account details are required.' });
     }
 
     const result = await sendRegistrationEmail({
@@ -689,13 +727,13 @@ router.post('/send-registration-email', async (req, res) => {
       resendId: result.resendId,
       templateId: result.templateId,
       recipient: result.recipient,
-      error: result.error
+      error: result.success ? undefined : CUSTOMER_MESSAGES.general
     });
   } catch (err: any) {
-    console.error('[Auth:send-registration-email] Safe error handler:', err?.message || err);
+    logServerError('warn', err, { operation: 'register' });
     return res.status(200).json({
       success: false,
-      error: err?.message || 'Failed to send registration email'
+      error: CUSTOMER_MESSAGES.general
     });
   }
 });
@@ -707,11 +745,15 @@ router.post('/setup-resend-automation', async (req, res) => {
   try {
     const { templateId } = req.body || {};
     const result = await ensureWelcomeSeriesAutomation(templateId);
-    return res.status(result.success ? 200 : 400).json(result);
+    return res.status(result.success ? 200 : 400).json(
+      result.success
+        ? result
+        : { success: false, error: CUSTOMER_MESSAGES.general }
+    );
   } catch (err: any) {
-    return res.status(500).json({
-      success: false,
-      error: err?.message || 'Failed to configure Resend automation'
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: CUSTOMER_MESSAGES.general,
     });
   }
 });
@@ -720,7 +762,7 @@ router.post('/resend-confirmation-email', async (req, res) => {
   try {
     const { email, redirectTo } = req.body;
     if (!email) {
-      return res.status(400).json({ error: 'Email is required' });
+      return res.status(400).json({ error: 'Please enter your email address.' });
     }
 
     const normalizedEmail = email.trim().toLowerCase();
@@ -739,7 +781,11 @@ router.post('/resend-confirmation-email', async (req, res) => {
 
     const actionLink = linkData?.properties?.action_link;
     if (!actionLink || linkError) {
-      return res.status(400).json({ error: linkError?.message || 'Could not generate verification link for this email.' });
+      return sendSafeApiError(res, linkError || new Error('Failed to generate verification link'), {
+        operation: 'register',
+        httpStatus: 400,
+        customerMessage: 'We could not send a confirmation email for this address right now.',
+      });
     }
 
     const emailRes = await sendEmailVerificationEmail({
@@ -749,7 +795,11 @@ router.post('/resend-confirmation-email', async (req, res) => {
     });
 
     if (!emailRes.success) {
-      return res.status(500).json({ error: emailRes.error || 'Failed to send confirmation email via Resend.' });
+      logServerError('error', new Error(String(emailRes.error || 'Confirmation email send failed')), {
+        operation: 'register',
+        httpStatus: 500,
+      });
+      return res.status(500).json({ error: 'We could not send the confirmation email right now. Please try again.' });
     }
 
     return res.status(200).json({
@@ -759,8 +809,10 @@ router.post('/resend-confirmation-email', async (req, res) => {
       templateId: emailRes.templateId
     });
   } catch (error) {
-    console.error('Failed to resend confirmation email:', error);
-    res.status(500).json({ error: 'Failed to resend confirmation email.' });
+    return sendSafeApiError(res, error, {
+      operation: 'register',
+      customerMessage: 'We could not send the confirmation email right now. Please try again.',
+    });
   }
 });
 
@@ -797,8 +849,12 @@ router.post('/admin/delete-user', async (req, res) => {
       // 1. Fetch current user from Supabase Auth to preserve existing metadata
       const { data: userData, error: getUserErr } = await supabaseAdmin.auth.admin.getUserById(targetUserId);
       if (getUserErr) {
-        console.error(`[Auth:soft-delete] getUserById error for ${targetUserId}:`, getUserErr);
-        return res.status(404).json({ error: getUserErr.message });
+        return sendSafeApiError(res, getUserErr, {
+          operation: 'admin',
+          httpStatus: 404,
+          customerMessage: CUSTOMER_MESSAGES.notFound,
+          userId: targetUserId,
+        });
       }
 
       const existingUser = userData.user;
@@ -823,8 +879,12 @@ router.post('/admin/delete-user', async (req, res) => {
       });
 
       if (banError) {
-        console.error(`[Auth:soft-delete] Failed to update user auth flags:`, banError);
-        return res.status(500).json({ error: banError.message });
+        return sendSafeApiError(res, banError, {
+          operation: 'admin',
+          httpStatus: 500,
+          customerMessage: 'We could not update this user account right now. Please try again.',
+          userId: targetUserId,
+        });
       }
 
       // 3. Revoke any active sessions
@@ -900,8 +960,10 @@ router.post('/admin/delete-user', async (req, res) => {
     console.log(`[Auth:delete-user] Successfully purged user ${targetUserId}`);
     return res.status(200).json({ success: true, hardDeleted: true, message: `User ${targetUserId} deleted successfully.` });
   } catch (err: any) {
-    console.error('[Auth:delete-user] Unexpected error deleting user:', err);
-    return res.status(500).json({ error: err.message || 'Failed to delete user' });
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: 'We could not remove this user account right now. Please try again.',
+    });
   }
 });
 
@@ -912,14 +974,14 @@ router.post('/delete-own-account', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Missing authentication token' });
+      return res.status(401).json({ error: CUSTOMER_MESSAGES.sessionExpired, errorCode: 'SESSION_EXPIRED' });
     }
 
     const token = authHeader.split(' ')[1];
     const { data: { user }, error: userError } = await supabaseAdmin.auth.getUser(token);
 
     if (userError || !user) {
-      return res.status(401).json({ error: 'Invalid or expired session. Please log in again.' });
+      return res.status(401).json({ error: CUSTOMER_MESSAGES.sessionExpired, errorCode: 'SESSION_EXPIRED' });
     }
 
     const targetUserId = user.id;
@@ -963,8 +1025,10 @@ router.post('/delete-own-account', async (req, res) => {
       message: 'Your ODA Market account has been safely deactivated.'
     });
   } catch (err: any) {
-    console.error('[Auth:self-delete] Error deactivating account:', err);
-    return res.status(500).json({ error: err.message || 'Failed to deactivate account.' });
+    return sendSafeApiError(res, err, {
+      operation: 'profile_update',
+      customerMessage: 'We could not deactivate your account right now. Please try again.',
+    });
   }
 });
 
@@ -985,14 +1049,19 @@ router.post('/admin/restore-user', async (req, res) => {
     }
 
     if (!targetUserId) {
-      return res.status(400).json({ error: 'Target userId or valid email is required' });
+      return res.status(400).json({ error: 'Please select a valid user account to restore.' });
     }
 
     console.log(`[Auth:restore-user] Restoring user: ${targetUserId}`);
 
     const { data: userData, error: getUserErr } = await supabaseAdmin.auth.admin.getUserById(targetUserId);
     if (getUserErr) {
-      return res.status(404).json({ error: getUserErr.message });
+      return sendSafeApiError(res, getUserErr, {
+        operation: 'admin',
+        httpStatus: 404,
+        customerMessage: CUSTOMER_MESSAGES.notFound,
+        userId: targetUserId,
+      });
     }
 
     const existingUser = userData.user;
@@ -1017,7 +1086,11 @@ router.post('/admin/restore-user', async (req, res) => {
     });
 
     if (restoreError) {
-      return res.status(500).json({ error: restoreError.message });
+      return sendSafeApiError(res, restoreError, {
+        operation: 'admin',
+        customerMessage: 'We could not restore this account right now. Please try again.',
+        userId: targetUserId,
+      });
     }
 
     // Attempt profile restore
@@ -1037,8 +1110,10 @@ router.post('/admin/restore-user', async (req, res) => {
       message: `User account restored and unbanned successfully.`
     });
   } catch (err: any) {
-    console.error('[Auth:restore-user] Unexpected error:', err);
-    return res.status(500).json({ error: err.message || 'Failed to restore user' });
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: 'We could not restore this account right now. Please try again.',
+    });
   }
 });
 
@@ -1052,7 +1127,10 @@ router.get('/admin/all-users', async (req, res) => {
     });
 
     if (usersError) {
-      return res.status(500).json({ error: usersError.message });
+      return sendSafeApiError(res, usersError, {
+        operation: 'admin',
+        customerMessage: 'We could not load user accounts right now. Please try again.',
+      });
     }
 
     const allUsers = usersData?.users || [];
@@ -1118,8 +1196,10 @@ router.get('/admin/all-users', async (req, res) => {
       }
     });
   } catch (err: any) {
-    console.error('[Auth:all-users] Error listing users:', err);
-    return res.status(500).json({ error: err.message || 'Failed to list users' });
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: 'We could not load user accounts right now. Please try again.',
+    });
   }
 });
 
@@ -1131,8 +1211,10 @@ router.get('/diagnostics', async (req, res) => {
     const diagnosticReport = await runSupabaseAuthDiagnostics();
     return res.status(200).json(diagnosticReport);
   } catch (err: any) {
-    console.error('[Auth:diagnostics] Error running diagnostics:', err);
-    return res.status(500).json({ error: err.message || 'Failed to run auth diagnostics' });
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
   }
 });
 
@@ -1143,7 +1225,7 @@ router.post('/diagnostics/test-email', async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) {
-      return res.status(400).json({ error: 'Target email is required for delivery test' });
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
 
     const report = await runSupabaseAuthDiagnostics();
@@ -1170,9 +1252,10 @@ router.post('/diagnostics/test-email', async (req, res) => {
             <p style="color: #4B5563;">If you received this message, transactional email delivery is functioning correctly.</p>
           </div>`
         });
-        resendResult = { success: !error, data, error };
+        resendResult = { success: !error, data, error: error ? CUSTOMER_MESSAGES.general : undefined };
       } catch (rErr: any) {
-        resendResult = { success: false, error: rErr.message };
+        logServerError('warn', rErr, { operation: 'admin' });
+        resendResult = { success: false, error: CUSTOMER_MESSAGES.general };
       }
     }
 
@@ -1184,7 +1267,10 @@ router.post('/diagnostics/test-email', async (req, res) => {
       gotrueResult
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Error executing test email' });
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
   }
 });
 
@@ -1199,8 +1285,10 @@ router.get('/admin/unconfirmed-users', async (req, res) => {
     });
 
     if (usersError) {
-      console.error('[Auth:unconfirmed-users] listUsers error:', usersError);
-      return res.status(500).json({ error: usersError.message });
+      return sendSafeApiError(res, usersError, {
+        operation: 'admin',
+        customerMessage: 'We could not load unconfirmed users right now. Please try again.',
+      });
     }
 
     const allUsers = usersData?.users || [];
@@ -1313,8 +1401,10 @@ router.get('/admin/unconfirmed-users', async (req, res) => {
       users: formattedUsers
     });
   } catch (err: any) {
-    console.error('[Auth:unconfirmed-users] Exception:', err);
-    return res.status(500).json({ error: err.message || 'Failed to list unconfirmed users' });
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: 'We could not load unconfirmed users right now. Please try again.',
+    });
   }
 });
 
@@ -1325,7 +1415,7 @@ router.post('/admin/confirm-user-email', async (req, res) => {
   try {
     const { userId } = req.body;
     if (!userId) {
-      return res.status(400).json({ error: 'userId is required' });
+      return res.status(400).json({ error: 'User selection is required.' });
     }
 
     console.log(`[Auth:confirm-user-email] Manually confirming email for user: ${userId}`);
@@ -1335,8 +1425,11 @@ router.post('/admin/confirm-user-email', async (req, res) => {
     });
 
     if (error) {
-      console.error(`[Auth:confirm-user-email] Supabase error:`, error);
-      return res.status(500).json({ error: error.message });
+      return sendSafeApiError(res, error, {
+        operation: 'admin',
+        customerMessage: 'We could not confirm this email right now. Please try again.',
+        userId,
+      });
     }
 
     return res.status(200).json({
@@ -1349,8 +1442,10 @@ router.post('/admin/confirm-user-email', async (req, res) => {
       }
     });
   } catch (err: any) {
-    console.error('[Auth:confirm-user-email] Exception:', err);
-    return res.status(500).json({ error: err.message || 'Failed to confirm user email' });
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: 'We could not confirm this email right now. Please try again.',
+    });
   }
 });
 
@@ -1361,7 +1456,7 @@ router.post('/admin/generate-verification-link', async (req, res) => {
   try {
     const { email } = req.body;
     if (!email) {
-      return res.status(400).json({ error: 'email is required' });
+      return res.status(400).json({ error: 'Email address is required.' });
     }
 
     const { data, error } = await supabaseAdmin.auth.admin.generateLink({
@@ -1373,7 +1468,10 @@ router.post('/admin/generate-verification-link', async (req, res) => {
     });
 
     if (error) {
-      return res.status(500).json({ error: error.message });
+      return sendSafeApiError(res, error, {
+        operation: 'admin',
+        customerMessage: 'We could not generate a verification link right now.',
+      });
     }
 
     return res.status(200).json({
@@ -1381,7 +1479,10 @@ router.post('/admin/generate-verification-link', async (req, res) => {
       actionLink: data?.properties?.action_link || null
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to generate link' });
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: 'We could not generate a verification link right now.',
+    });
   }
 });
 
@@ -1392,7 +1493,7 @@ router.post('/admin/resend-verification-email', async (req, res) => {
   try {
     const { email, firstName } = req.body;
     if (!email) {
-      return res.status(400).json({ error: 'email is required' });
+      return res.status(400).json({ error: 'Email address is required.' });
     }
 
     // Generate link first
@@ -1405,7 +1506,10 @@ router.post('/admin/resend-verification-email', async (req, res) => {
     });
 
     if (linkError) {
-      return res.status(500).json({ error: linkError.message });
+      return sendSafeApiError(res, linkError, {
+        operation: 'admin',
+        customerMessage: 'We could not resend the verification email right now.',
+      });
     }
 
     const actionLink = linkData?.properties?.action_link;
@@ -1422,7 +1526,7 @@ router.post('/admin/resend-verification-email', async (req, res) => {
         });
         emailSent = verifyRes.success;
       } catch (sendErr) {
-        console.error('[Auth:resend-verification-email] Resend error:', sendErr);
+        logServerError('error', sendErr, { operation: 'admin' });
       }
     }
 
@@ -1435,7 +1539,10 @@ router.post('/admin/resend-verification-email', async (req, res) => {
         : `Action link generated for ${email}.`
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message || 'Failed to resend verification' });
+    return sendSafeApiError(res, err, {
+      operation: 'admin',
+      customerMessage: 'We could not resend the verification email right now.',
+    });
   }
 });
 
@@ -1833,8 +1940,13 @@ router.post('/login-initiate', async (req, res) => {
     const candidateKeys = getCandidateSupabaseKeys(clientSupabaseAnonKey);
 
     if (resolvedUrl.includes('placeholder-project.supabase.co') || candidateKeys.length === 0) {
+      logServerError('error', new Error('Supabase URL or API key missing in server environment'), {
+        operation: 'login',
+        httpStatus: 500,
+      });
       return res.status(500).json({
-        error: 'Supabase URL or API key is missing in server environment variables (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY).'
+        error: CUSTOMER_MESSAGES.general,
+        message: CUSTOMER_MESSAGES.general,
       });
     }
 
@@ -1866,18 +1978,28 @@ router.post('/login-initiate', async (req, res) => {
     }
 
     if (authError || !authData?.user || !authData?.session) {
-      const msg = authError?.message || 'Invalid login credentials.';
-      if (msg.includes('Email not confirmed')) {
+      const msg = String(authError?.message || '');
+      if (msg.toLowerCase().includes('email not confirmed')) {
         return res.status(401).json({
-          error: 'Please confirm your email before signing in. Check your inbox for the confirmation link.'
+          error: CUSTOMER_MESSAGES.emailNotConfirmed,
+          message: CUSTOMER_MESSAGES.emailNotConfirmed,
         });
       }
       if (msg.toLowerCase().includes('invalid api key')) {
-        return res.status(500).json({
-          error: 'Supabase returned "Invalid API key". Please verify VITE_SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY in your production environment variables.'
+        return sendSafeApiError(res, authError || new Error('Invalid API key'), {
+          operation: 'login',
+          httpStatus: 500,
+          customerMessage: CUSTOMER_MESSAGES.general,
         });
       }
-      return res.status(401).json({ error: msg });
+      const norm = normalizeError(authError || new Error('Invalid login credentials'), {
+        operation: 'login',
+        httpStatus: 401,
+      });
+      return res.status(401).json({
+        error: norm.customerMessage || CUSTOMER_MESSAGES.login,
+        message: norm.customerMessage || CUSTOMER_MESSAGES.login,
+      });
     }
 
     const authenticatedUser = authData.user;
@@ -1974,12 +2096,14 @@ router.post('/login-initiate', async (req, res) => {
       challengeRecord.invalidated_at = new Date().toISOString();
       challengeRecord.encrypted_session = '';
       await updateLoginOtpChallengeState(challengeRecord);
-      const rawErr = String(emailResult.error || '');
-      const friendlyErr = rawErr.toLowerCase().includes('api key is invalid') || rawErr.toLowerCase().includes('invalid_api_key')
-        ? 'Resend returned "API key is invalid". Please update RESEND_API_KEY in your production environment variables with a valid Full Access key (starts with re_).'
-        : rawErr || 'Failed to send verification code email. Please try again.';
+      logServerError('error', new Error(String(emailResult.error || 'Login OTP email send failed')), {
+        operation: 'otp',
+        httpStatus: 500,
+        userId: authenticatedUser.id,
+      });
       return res.status(500).json({
-        error: friendlyErr
+        error: 'We could not send your verification code right now. Please try again.',
+        message: 'We could not send your verification code right now. Please try again.',
       });
     }
 
@@ -1997,9 +2121,9 @@ router.post('/login-initiate', async (req, res) => {
       resendId: emailResult.resendId
     });
   } catch (err: any) {
-    console.error('[Auth:login-initiate] Unexpected error:', err);
-    return res.status(500).json({
-      error: err?.message || 'An error occurred while initiating sign in.'
+    return sendSafeApiError(res, err, {
+      operation: 'login',
+      customerMessage: CUSTOMER_MESSAGES.login,
     });
   }
 });
@@ -2121,9 +2245,9 @@ router.post('/login-verify-otp', async (req, res) => {
       profile: profileData || null
     });
   } catch (err: any) {
-    console.error('[Auth:login-verify-otp] Unexpected error:', err);
-    return res.status(500).json({
-      error: err?.message || 'Failed to verify login code.'
+    return sendSafeApiError(res, err, {
+      operation: 'otp',
+      customerMessage: 'We could not verify your code right now. Please try again.',
     });
   }
 });
@@ -2210,8 +2334,14 @@ router.post('/login-resend-otp', async (req, res) => {
     });
 
     if (!emailResult.success) {
+      logServerError('error', new Error(String(emailResult.error || 'Login OTP resend failed')), {
+        operation: 'otp',
+        httpStatus: 500,
+        userId: record.user_id,
+      });
       return res.status(500).json({
-        error: emailResult.error || 'Failed to resend verification code. Please try again.'
+        error: 'We could not resend your verification code right now. Please try again.',
+        message: 'We could not resend your verification code right now. Please try again.',
       });
     }
 
@@ -2226,9 +2356,9 @@ router.post('/login-resend-otp', async (req, res) => {
       message: 'A new 6-digit verification code has been sent to your email.'
     });
   } catch (err: any) {
-    console.error('[Auth:login-resend-otp] Unexpected error:', err);
-    return res.status(500).json({
-      error: err?.message || 'Failed to resend verification code.'
+    return sendSafeApiError(res, err, {
+      operation: 'otp',
+      customerMessage: 'We could not resend your verification code right now. Please try again.',
     });
   }
 });

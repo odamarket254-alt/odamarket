@@ -5,7 +5,7 @@ import { Card, CardContent } from "./ui/Card";
 import { Badge } from "./ui/Badge";
 import { Bookmark } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
 import { useAuthStore } from "../store/useAuthStore";
 import { useCartStore } from "../store/useCartStore";
 import { useWishlistStore } from "../store/useWishlistStore";
@@ -53,7 +53,7 @@ export const SwipeableProductCard = React.memo(({ product }: { product: Marketpl
       image_url: product.image_url || "https://images.unsplash.com/photo-1559525839-b184a4d698c7?w=500&auto=format&fit=crop&q=80",
       seller_id: product.seller_id
     });
-    toast.success(`${product.name} added to cart!`);
+    notify.success(`${product.name} added to cart!`);
   };
 
   return (
@@ -70,7 +70,7 @@ export const SwipeableProductCard = React.memo(({ product }: { product: Marketpl
         onClick={(e) => {
           e.stopPropagation();
           if (!user) {
-            toast.error("Please login to manage your wishlist");
+            notify.warning("Please sign in to manage your wishlist.");
             return;
           }
           toggleWishlist(user.id, product.id);

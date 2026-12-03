@@ -6,7 +6,8 @@ import { Loader2, Save } from 'lucide-react';
 import { useForm as useRHForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { toast } from 'sonner';
+import { notify } from '../../../lib/notify';
+import { notifyAppError, logClientDeveloperError } from '../../../lib/errorHandling';
 
 const schema = z.object({
   status: z.enum(['published', 'draft', 'hidden', 'scheduled']),
@@ -53,7 +54,7 @@ export function AnnouncementBarManager() {
         reset(data.value);
       }
     } catch (error) {
-      console.error('Error fetching settings:', error);
+      logClientDeveloperError(error, { operation: 'general' });
     } finally {
       setIsLoading(false);
     }
@@ -71,9 +72,9 @@ export function AnnouncementBarManager() {
         });
 
       if (upsertError) throw upsertError;
-      toast.success('Announcement Bar updated successfully.');
+      notify.success('Announcement Bar updated successfully.');
     } catch (error: any) {
-      toast.error(error.message || 'Failed to save settings');
+      notifyAppError(error, { operation: 'general' });
     } finally {
       setIsSaving(false);
     }

@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { supabase } from '../lib/supabase';
 import { parseOrderIdFromNotification } from '../services/notificationService';
-import { toast } from 'sonner';
+import { notify } from '../lib/notify';
+import { handleAppError, logClientDeveloperError, notifyAppError } from '../lib/errorHandling';
 
 export interface AppNotification {
   id: string;
@@ -54,8 +55,11 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
         .limit(50);
 
       if (error) {
-        console.error('[useNotificationStore] Error fetching notifications:', error);
-        set({ error: 'Unable to load notifications. Please try again.', loading: false });
+        const normalized = handleAppError(error, {
+          operation: 'notification',
+          fallbackMessage: 'Unable to load notifications. Please try again.',
+        });
+        set({ error: normalized.customerMessage, loading: false });
         return;
       }
 
@@ -79,8 +83,11 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
         error: null
       });
     } catch (err: any) {
-      console.error('[useNotificationStore] Unexpected fetch error:', err);
-      set({ error: 'Unable to load notifications. Please try again.', loading: false });
+      const normalized = handleAppError(err, {
+        operation: 'notification',
+        fallbackMessage: 'Unable to load notifications. Please try again.',
+      });
+      set({ error: normalized.customerMessage, loading: false });
     }
   },
 
@@ -101,10 +108,10 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
         .eq('id', id);
 
       if (error) {
-        console.error('[useNotificationStore] Failed to update is_read in Supabase:', error);
+        logClientDeveloperError(error, { operation: 'notification', extra: { notificationId: id } });
       }
     } catch (err) {
-      console.error('[useNotificationStore] Unexpected markAsRead error:', err);
+      logClientDeveloperError(err, { operation: 'notification', extra: { notificationId: id } });
     }
   },
 
@@ -124,12 +131,18 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
         .eq('is_read', false);
 
       if (error) {
-        console.error('[useNotificationStore] Failed to mark all as read in Supabase:', error);
+        notifyAppError(error, {
+          operation: 'notification',
+          fallbackMessage: 'Unable to update notifications right now.',
+        });
       } else {
-        toast.success('All notifications marked as read');
+        notify.success('All notifications marked as read');
       }
     } catch (err) {
-      console.error('[useNotificationStore] Unexpected markAllAsRead error:', err);
+      notifyAppError(err, {
+        operation: 'notification',
+        fallbackMessage: 'Unable to update notifications right now.',
+      });
     }
   },
 
@@ -140,15 +153,17 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
     set({ notifications: updated, unreadCount });
 
     try {
-      await supabase.from('notifications').delete().eq('id', id);
+      const { error } = await supabase.from('notifications').delete().eq('id', id);
+      if (error) {
+        logClientDeveloperError(error, { operation: 'notification', extra: { notificationId: id } });
+      }
     } catch (err) {
-      console.error('[useNotificationStore] Error deleting notification:', err);
+      logClientDeveloperError(err, { operation: 'notification', extra: { notificationId: id } });
     }
   },
 
   addNotification: (notification: AppNotification, showToast = true) => {
     const { notifications } = get();
-    // Avoid duplicate item in state
     if (notifications.some((n) => n.id === notification.id)) {
       return;
     }
@@ -165,7 +180,7 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
     set({ notifications: newNotifications, unreadCount });
 
     if (showToast) {
-      toast.info(fullNotification.title, {
+      notify.info(fullNotification.title, {
         description: fullNotification.message,
         duration: 5000
       });

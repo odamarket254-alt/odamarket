@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../../../lib/supabase';
-import { toast } from 'sonner';
+import { notify } from '../../../lib/notify';
+import { notifyAppError } from '../../../lib/errorHandling';
 import { GripVertical, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors, DragEndEvent } from '@dnd-kit/core';
@@ -76,7 +77,7 @@ export function HomepageLayoutManager() {
       if (data && data.value) setSections(data.value);
       else setSections(DEFAULT_LAYOUT);
     } catch (error: any) {
-      toast.error(error.message);
+      notifyAppError(error, { operation: 'general' });
     } finally {
       setIsLoading(false);
     }
@@ -128,9 +129,9 @@ export function HomepageLayoutManager() {
         }, { onConflict: 'group_name, key' });
         
       if (error) throw error;
-      toast.success('Homepage layout saved successfully');
+      notify.success('Homepage layout saved successfully');
     } catch (error: any) {
-      toast.error(error.message);
+      notifyAppError(error, { operation: 'general' });
     } finally {
       setIsSaving(false);
     }

@@ -20,6 +20,12 @@ import {
   getOrderPaymentRemindersForOrder,
   getOrderPaymentReminderSummaries
 } from "../emailService.js";
+import {
+  CUSTOMER_MESSAGES,
+  PAYHERO_CUSTOMER_MESSAGES,
+  mapPayHeroStatusToCustomerMessage
+} from "../src/lib/errorMapper.js";
+import { logServerError, sendSafeApiError } from "./apiErrorHandler.js";
 
 const router = Router();
 
@@ -59,10 +65,19 @@ export async function initiatePayHeroForOrder(params: {
 }> {
   const supabase = params.supabaseClient || getSupabaseAdminClient();
   if (!supabase) {
+    logServerError("error", new Error("Database configuration missing in initiatePayHeroForOrder"), {
+      operation: "payment_initiate",
+      orderId: params.orderId,
+      userId: params.userId
+    });
     return {
       ok: false,
       statusCode: 500,
-      body: { success: false, error: "Database configuration missing" }
+      body: {
+        success: false,
+        errorCode: "SERVER_UNAVAILABLE",
+        error: CUSTOMER_MESSAGES.paymentFailure
+      }
     };
   }
 
@@ -77,7 +92,11 @@ export async function initiatePayHeroForOrder(params: {
     return {
       ok: false,
       statusCode: 404,
-      body: { success: false, error: "Order not found" }
+      body: {
+        success: false,
+        errorCode: "ORDER_NOT_FOUND",
+        error: CUSTOMER_MESSAGES.orderNotFound
+      }
     };
   }
 
@@ -215,6 +234,32 @@ export async function initiatePayHeroForOrder(params: {
             })
             .eq("id", latestTx.id)
             .neq("payment_status", "successful");
+        } else if (!statusCheck.reachable && statusCheck.retryable) {
+          // Critical Payment Protection: When previous transaction status is unknown (network/gateway unreachable),
+          // NEVER initiate another STK Push automatically.
+          logPaymentEvent("warn", "PAYHERO_DUPLICATE_BLOCKED_UNKNOWN_STATUS", {
+            orderId: order.id,
+            externalReference: latestTx.external_reference,
+            payheroReference: latestTx.payhero_reference
+          });
+          return {
+            ok: true,
+            statusCode: 200,
+            body: {
+              success: true,
+              inProgress: true,
+              verificationDelayed: true,
+              orderId: order.id,
+              orderNumber: order.order_number,
+              paymentReference: latestTx.external_reference,
+              payheroReference: latestTx.payhero_reference,
+              checkoutRequestId: latestTx.checkout_request_id,
+              phoneNumber: latestTx.phone_number || phoneCheck.normalized,
+              amount: Number(order.total),
+              status: "processing",
+              message: PAYHERO_CUSTOMER_MESSAGES.verificationDelayed
+            }
+          };
         } else if (!params.forceNewPrompt) {
           const ageMs = Date.now() - new Date(latestTx.created_at || Date.now()).getTime();
           if (ageMs < 90000) {
@@ -232,7 +277,7 @@ export async function initiatePayHeroForOrder(params: {
                 phoneNumber: latestTx.phone_number || phoneCheck.normalized,
                 amount: Number(order.total),
                 status: "processing",
-                message: "An M-Pesa STK Push is already active on your phone. Please enter your PIN or wait before starting another prompt."
+                message: PAYHERO_CUSTOMER_MESSAGES.processing
               }
             };
           }
@@ -317,13 +362,15 @@ export async function initiatePayHeroForOrder(params: {
       message: initResult.message
     });
 
+    const customerSafeErr = mapPayHeroStatusToCustomerMessage("failed", initResult.errorCode);
     return {
       ok: false,
       statusCode: initResult.retryable ? 503 : 400,
       body: {
         success: false,
         errorCode: initResult.errorCode,
-        error: initResult.message,
+        error: customerSafeErr,
+        message: customerSafeErr,
         retryable: Boolean(initResult.retryable),
         orderId: order.id
       }
@@ -449,23 +496,29 @@ router.post("/", async (req, res) => {
 
     const authHeader = req.headers.authorization;
     if (!authHeader) {
-      return res.status(401).json({ error: "Missing authorization header" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
     const token = authHeader.replace("Bearer ", "").trim();
 
     const supabase = getSupabaseAdminClient();
     if (!supabase) {
-      return res.status(500).json({ error: "Supabase configuration missing on server" });
+      return sendSafeApiError(res, new Error("Supabase configuration missing on server"), {
+        operation: "order_create",
+        httpStatus: 500
+      });
     }
 
     const { data: { user }, error: userError } = await supabase.auth.getUser(token);
     if (userError || !user) {
-      console.error("Auth error:", userError);
-      return res.status(401).json({ error: "Invalid or expired token" });
+      logServerError("warn", userError || new Error("Invalid token in POST /api/checkout"), {
+        operation: "session",
+        httpStatus: 401
+      });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     if (!items || !Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ error: "Cart items are required" });
+      return res.status(400).json({ success: false, errorCode: "EMPTY_CART", error: "Your cart is empty. Please add items before placing an order." });
     }
 
     let totalAmount = 0;
@@ -480,13 +533,19 @@ router.post("/", async (req, res) => {
         .single();
 
       if (productError || !product) {
-        console.error("Error fetching product in checkout:", productError);
-        return res.status(400).json({ error: `Product ${item.product_id} not found` });
+        logServerError("warn", productError || new Error(`Product ${item.product_id} not found`), {
+          operation: "order_create",
+          userId: user.id,
+          httpStatus: 400
+        });
+        return res.status(400).json({ success: false, errorCode: "PRODUCT_UNAVAILABLE", error: "One of the selected products is no longer available." });
       }
 
       if (product.stock < item.quantity) {
         return res.status(400).json({
-          error: `Insufficient stock for ${product.name || "product"}. Available: ${product.stock}, Requested: ${item.quantity}`
+          success: false,
+          errorCode: "INSUFFICIENT_STOCK",
+          error: `Only ${Math.max(0, product.stock)} unit(s) of ${product.name || "this item"} remain in stock.`
         });
       }
 
@@ -672,8 +731,12 @@ router.post("/", async (req, res) => {
     }
 
     if (orderError || !orderData) {
-      console.error("Order creation error:", orderError);
-      return res.status(500).json({ error: "Failed to create order", details: orderError });
+      return sendSafeApiError(res, orderError || new Error("Failed to create order"), {
+        operation: "order_create",
+        httpStatus: 500,
+        userId: user.id,
+        customerMessage: CUSTOMER_MESSAGES.orderFailure
+      });
     }
 
     // 5. Create order items
@@ -695,7 +758,11 @@ router.post("/", async (req, res) => {
     }
 
     if (itemsError) {
-      console.error("Order items error:", itemsError);
+      logServerError("warn", itemsError, {
+        operation: "order_create",
+        orderId: orderData.id,
+        userId: user.id
+      });
     }
 
     logPaymentEvent("info", "PENDING_ORDER_CREATED", {
@@ -713,8 +780,11 @@ router.post("/", async (req, res) => {
       amount: finalTotal
     });
   } catch (error: any) {
-    console.error("Checkout route error:", error);
-    res.status(500).json({ error: error.message || "Internal server error" });
+    return sendSafeApiError(res, error, {
+      operation: "order_create",
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.orderFailure
+    });
   }
 });
 
@@ -726,23 +796,27 @@ router.post("/payhero/initiate", async (req, res) => {
   try {
     const { orderId, phoneNumber, shippingDetails, contactDetails, forceNewPrompt } = req.body || {};
     if (!orderId) {
-      return res.status(400).json({ success: false, error: "Missing orderId" });
+      return res.status(400).json({ success: false, errorCode: "VALIDATION_ERROR", error: CUSTOMER_MESSAGES.orderFailure });
     }
 
     const authHeader = req.headers.authorization;
     if (!authHeader) {
-      return res.status(401).json({ success: false, error: "Unauthorized" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const token = authHeader.replace("Bearer ", "").trim();
     const supabase = getSupabaseAdminClient();
     if (!supabase) {
-      return res.status(500).json({ success: false, error: "Database configuration missing" });
+      return sendSafeApiError(res, new Error("Database configuration missing"), {
+        operation: "payment_initiate",
+        orderId: String(orderId),
+        httpStatus: 500
+      });
     }
 
     const { data: { user } } = await supabase.auth.getUser(token);
     if (!user) {
-      return res.status(401).json({ success: false, error: "Unauthorized" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const outcome = await initiatePayHeroForOrder({
@@ -757,8 +831,11 @@ router.post("/payhero/initiate", async (req, res) => {
 
     return res.status(outcome.statusCode).json(outcome.body);
   } catch (err: any) {
-    console.error("PayHero initiate error:", err);
-    return res.status(500).json({ success: false, error: err.message || "Internal server error" });
+    return sendSafeApiError(res, err, {
+      operation: "payment_initiate",
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.paymentFailure
+    });
   }
 });
 
@@ -770,23 +847,27 @@ router.post("/initialize-payment", async (req, res) => {
   try {
     const { orderId, phoneNumber, shippingDetails, contactDetails, forceNewPrompt } = req.body || {};
     if (!orderId) {
-      return res.status(400).json({ success: false, error: "Missing orderId" });
+      return res.status(400).json({ success: false, errorCode: "VALIDATION_ERROR", error: CUSTOMER_MESSAGES.orderFailure });
     }
 
     const authHeader = req.headers.authorization;
     if (!authHeader) {
-      return res.status(401).json({ success: false, error: "Unauthorized" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const token = authHeader.replace("Bearer ", "").trim();
     const supabase = getSupabaseAdminClient();
     if (!supabase) {
-      return res.status(500).json({ success: false, error: "Database configuration missing" });
+      return sendSafeApiError(res, new Error("Database configuration missing"), {
+        operation: "payment_initiate",
+        orderId: String(orderId),
+        httpStatus: 500
+      });
     }
 
     const { data: { user } } = await supabase.auth.getUser(token);
     if (!user) {
-      return res.status(401).json({ success: false, error: "Unauthorized" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const outcome = await initiatePayHeroForOrder({
@@ -801,8 +882,11 @@ router.post("/initialize-payment", async (req, res) => {
 
     return res.status(outcome.statusCode).json(outcome.body);
   } catch (err: any) {
-    console.error("Initialize payment error:", err);
-    return res.status(500).json({ success: false, error: err.message || "Internal server error" });
+    return sendSafeApiError(res, err, {
+      operation: "payment_initiate",
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.paymentFailure
+    });
   }
 });
 
@@ -815,23 +899,27 @@ router.get("/payment-status/:orderId", async (req, res) => {
   try {
     const orderId = String(req.params.orderId || "").trim();
     if (!orderId) {
-      return res.status(400).json({ success: false, error: "Missing orderId" });
+      return res.status(400).json({ success: false, errorCode: "VALIDATION_ERROR", error: CUSTOMER_MESSAGES.orderNotFound });
     }
 
     const authHeader = req.headers.authorization;
     if (!authHeader) {
-      return res.status(401).json({ success: false, error: "Unauthorized" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const token = authHeader.replace("Bearer ", "").trim();
     const supabase = getSupabaseAdminClient();
     if (!supabase) {
-      return res.status(500).json({ success: false, error: "Database configuration missing" });
+      return sendSafeApiError(res, new Error("Database configuration missing"), {
+        operation: "payment_verify",
+        orderId,
+        httpStatus: 500
+      });
     }
 
     const { data: { user } } = await supabase.auth.getUser(token);
     if (!user) {
-      return res.status(401).json({ success: false, error: "Unauthorized" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle();
@@ -844,11 +932,11 @@ router.get("/payment-status/:orderId", async (req, res) => {
       .maybeSingle();
 
     if (!order) {
-      return res.status(404).json({ success: false, error: "Order not found" });
+      return res.status(404).json({ success: false, errorCode: "ORDER_NOT_FOUND", error: CUSTOMER_MESSAGES.orderNotFound });
     }
 
     if (!isAdmin && order.user_id !== user.id) {
-      return res.status(403).json({ success: false, error: "Forbidden" });
+      return res.status(403).json({ success: false, errorCode: "FORBIDDEN", error: CUSTOMER_MESSAGES.unauthorized });
     }
 
     const shouldReconcile = req.query.reconcile === "true" && order.payment_status !== "success";
@@ -862,7 +950,10 @@ router.get("/payment-status/:orderId", async (req, res) => {
         isAdmin,
         supabaseClient: supabase
       });
-      return res.status(200).json(result);
+      return res.status(200).json({
+        ...result,
+        message: result.customerMessage
+      });
     }
 
     let latestTx: any = null;
@@ -890,11 +981,16 @@ router.get("/payment-status/:orderId", async (req, res) => {
       mpesaReceiptNumber: latestTx?.mpesa_receipt_number || order.mpesa_receipt_number || null,
       phoneNumber: latestTx?.phone_number || order.payment_phone || null,
       amount: Number(order.total || 0),
+      message: mapPayHeroStatusToCustomerMessage(order.payment_status),
       order: order.payment_status === "success" ? order : undefined
     });
   } catch (err: any) {
-    console.error("Payment status route error:", err);
-    return res.status(500).json({ success: false, error: err.message || "Internal server error" });
+    return sendSafeApiError(res, err, {
+      operation: "payment_verify",
+      orderId: String(req.params.orderId || ""),
+      httpStatus: 500,
+      customerMessage: PAYHERO_CUSTOMER_MESSAGES.verificationDelayed
+    });
   }
 });
 
@@ -907,23 +1003,27 @@ router.post("/verify", async (req, res) => {
   try {
     const { orderId, reference, payheroReference } = req.body || {};
     if (!orderId) {
-      return res.status(400).json({ error: "Missing orderId" });
+      return res.status(400).json({ success: false, errorCode: "VALIDATION_ERROR", error: CUSTOMER_MESSAGES.orderNotFound });
     }
 
     const authHeader = req.headers.authorization;
     if (!authHeader) {
-      return res.status(401).json({ error: "Unauthorized" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const token = authHeader.replace("Bearer ", "").trim();
     const supabase = getSupabaseAdminClient();
     if (!supabase) {
-      return res.status(500).json({ error: "Database configuration missing" });
+      return sendSafeApiError(res, new Error("Database configuration missing"), {
+        operation: "payment_verify",
+        orderId: String(orderId),
+        httpStatus: 500
+      });
     }
 
     const { data: { user } } = await supabase.auth.getUser(token);
     if (!user) {
-      return res.status(401).json({ error: "Invalid or expired session token" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).maybeSingle();
@@ -945,9 +1045,11 @@ router.post("/verify", async (req, res) => {
           success: false,
           retryable: true,
           status: result.status,
+          errorCode: result.errorCode,
           payheroReference: result.payheroReference,
           externalReference: result.externalReference,
-          message: result.message,
+          message: result.customerMessage,
+          customerMessage: result.customerMessage,
           orderId
         });
       }
@@ -955,17 +1057,26 @@ router.post("/verify", async (req, res) => {
         success: false,
         retryable: false,
         status: result.status,
+        errorCode: result.errorCode,
         payheroReference: result.payheroReference,
         externalReference: result.externalReference,
-        message: result.message,
+        message: result.customerMessage,
+        customerMessage: result.customerMessage,
         orderId
       });
     }
 
-    return res.status(200).json(result);
+    return res.status(200).json({
+      ...result,
+      message: result.customerMessage
+    });
   } catch (err: any) {
-    console.error("Verification error:", err);
-    res.status(500).json({ error: err.message || "Internal server error" });
+    return sendSafeApiError(res, err, {
+      operation: "payment_verify",
+      orderId: String(req.body?.orderId || ""),
+      httpStatus: 500,
+      customerMessage: PAYHERO_CUSTOMER_MESSAGES.verificationDelayed
+    });
   }
 });
 
@@ -1007,8 +1118,12 @@ router.post("/order-status-email", async (req, res) => {
       result
     });
   } catch (err: any) {
-    console.error("[Order Status Email] Error:", err);
-    return res.status(500).json({ error: err.message || "Failed to process order status email" });
+    return sendSafeApiError(res, err, {
+      operation: "order_update",
+      orderId: String(req.body?.orderId || ""),
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.general
+    });
   }
 });
 
@@ -1019,12 +1134,12 @@ router.post("/resend-receipt-email", async (req, res) => {
   try {
     const { orderId } = req.body;
     if (!orderId) {
-      return res.status(400).json({ error: "Missing orderId" });
+      return res.status(400).json({ success: false, errorCode: "VALIDATION_ERROR", error: CUSTOMER_MESSAGES.orderNotFound });
     }
 
     const authHeader = req.headers.authorization;
     if (!authHeader) {
-      return res.status(401).json({ error: "Unauthorized" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const token = authHeader.replace("Bearer ", "").trim();
@@ -1032,14 +1147,18 @@ router.post("/resend-receipt-email", async (req, res) => {
     const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim().replace(/^["']|["']$/g, "");
 
     if (!supabaseUrl || !supabaseServiceKey) {
-      return res.status(500).json({ error: "Database configuration missing" });
+      return sendSafeApiError(res, new Error("Database configuration missing"), {
+        operation: "general",
+        orderId: String(orderId),
+        httpStatus: 500
+      });
     }
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
     const { data: { user }, error: userError } = await supabase.auth.getUser(token);
 
     if (userError || !user) {
-      return res.status(401).json({ error: "Invalid user session" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const { data: order } = await supabase
@@ -1049,15 +1168,15 @@ router.post("/resend-receipt-email", async (req, res) => {
       .maybeSingle();
 
     if (!order) {
-      return res.status(404).json({ error: "Order not found" });
+      return res.status(404).json({ success: false, errorCode: "ORDER_NOT_FOUND", error: CUSTOMER_MESSAGES.orderNotFound });
     }
 
     if (order.user_id !== user.id) {
-      return res.status(403).json({ error: "Unauthorized to access this order" });
+      return res.status(403).json({ success: false, errorCode: "FORBIDDEN", error: CUSTOMER_MESSAGES.unauthorized });
     }
 
     if (order.payment_status !== 'success') {
-      return res.status(400).json({ error: "Cannot send receipt for unpaid order" });
+      return res.status(400).json({ success: false, errorCode: "UNPAID_ORDER", error: "Receipts are available once payment is confirmed." });
     }
 
     const result = await sendOrderConfirmationEmailForOrder(orderId, { forceResend: true });
@@ -1065,12 +1184,15 @@ router.post("/resend-receipt-email", async (req, res) => {
     return res.status(200).json({
       success: result.success,
       recipient: result.recipient,
-      message: result.success ? `Digital receipt sent to ${result.recipient}` : (result.error || "Failed to dispatch email"),
-      details: result
+      message: result.success ? `Digital receipt sent to ${result.recipient}` : CUSTOMER_MESSAGES.general
     });
   } catch (err: any) {
-    console.error("Resend receipt email error:", err);
-    return res.status(500).json({ error: err.message || "Failed to dispatch receipt email" });
+    return sendSafeApiError(res, err, {
+      operation: "general",
+      orderId: String(req.body?.orderId || ""),
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.general
+    });
   }
 });
 
@@ -1081,35 +1203,44 @@ router.post("/admin/resend-confirmation-email", async (req, res) => {
   try {
     const { orderId } = req.body;
     if (!orderId) {
-      return res.status(400).json({ error: "Missing orderId" });
+      return res.status(400).json({ success: false, errorCode: "VALIDATION_ERROR", error: CUSTOMER_MESSAGES.orderNotFound });
     }
 
     const authHeader = req.headers.authorization;
     if (!authHeader) {
-      return res.status(401).json({ error: "Unauthorized" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const token = authHeader.replace("Bearer ", "");
-    const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "").trim().replace(/^["']|["']$/g, "");
-    const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim().replace(/^["']|["']$/g, "");
-
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const supabase = getSupabaseAdminClient();
+    if (!supabase) {
+      return sendSafeApiError(res, new Error("Database configuration missing"), {
+        operation: "admin",
+        orderId: String(orderId),
+        httpStatus: 500
+      });
+    }
     const { data: { user }, error: userError } = await supabase.auth.getUser(token);
     
     if (userError || !user) {
-      return res.status(401).json({ error: "Invalid admin token" });
+      return res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     }
 
     const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single();
     const allowedRoles = ['admin', 'super_admin', 'moderator', 'support_agent'];
     if (!profile || !allowedRoles.includes(profile.role)) {
-      return res.status(403).json({ error: "Insufficient permissions" });
+      return res.status(403).json({ success: false, errorCode: "FORBIDDEN", error: CUSTOMER_MESSAGES.unauthorized });
     }
 
     const result = await sendOrderConfirmationEmailForOrder(orderId, { forceResend: true });
     
     if (!result.success) {
-      return res.status(400).json({ error: result.error || "Failed to dispatch email", details: result });
+      logServerError("warn", new Error(result.error || "Email dispatch failed"), {
+        operation: "admin",
+        orderId: String(orderId),
+        userId: user.id
+      });
+      return res.status(400).json({ success: false, error: "We couldn't send the confirmation email right now. Please try again." });
     }
 
     return res.status(200).json({
@@ -1119,8 +1250,11 @@ router.post("/admin/resend-confirmation-email", async (req, res) => {
       sentAt: result.sentAt
     });
   } catch (err: any) {
-    console.error("Admin resend email error:", err);
-    return res.status(500).json({ error: err.message || "Failed to resend confirmation email" });
+    return sendSafeApiError(res, err, {
+      operation: "admin",
+      orderId: String(req.body?.orderId || ""),
+      httpStatus: 500
+    });
   }
 });
 
@@ -1133,34 +1267,34 @@ async function verifyAdminRequest(req: any, res: any): Promise<{
 } | null> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    res.status(401).json({ success: false, error: "Unauthorized: Missing authentication token." });
+    res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     return null;
   }
 
   const token = authHeader.replace(/^Bearer\s+/i, "").trim();
   if (!token) {
-    res.status(401).json({ success: false, error: "Unauthorized: Invalid authentication token." });
+    res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     return null;
   }
 
-  const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "").trim().replace(/^["']|["']$/g, "");
-  const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim().replace(/^["']|["']$/g, "");
-
-  if (!supabaseUrl || !supabaseServiceKey) {
-    res.status(500).json({ success: false, error: "Server database configuration missing." });
+  const supabase = getSupabaseAdminClient();
+  if (!supabase) {
+    sendSafeApiError(res, new Error("Server database configuration missing"), {
+      operation: "admin",
+      httpStatus: 500
+    });
     return null;
   }
 
-  const supabase = createClient(supabaseUrl, supabaseServiceKey);
   const { data: { user }, error: userError } = await supabase.auth.getUser(token);
 
   if (userError || !user) {
-    res.status(401).json({ success: false, error: "Invalid or expired session token." });
+    res.status(401).json({ success: false, errorCode: "SESSION_EXPIRED", error: CUSTOMER_MESSAGES.sessionExpired });
     return null;
   }
 
   if (user.app_metadata?.is_deleted || user.user_metadata?.is_deleted) {
-    res.status(403).json({ success: false, error: "Account is deactivated." });
+    res.status(403).json({ success: false, errorCode: "ACCOUNT_DEACTIVATED", error: CUSTOMER_MESSAGES.accountDeactivated });
     return null;
   }
 
@@ -1171,7 +1305,7 @@ async function verifyAdminRequest(req: any, res: any): Promise<{
     .maybeSingle();
 
   if (profileErr || !profile || !ADMIN_REMINDER_ALLOWED_ROLES.includes(String(profile.role || '').toLowerCase())) {
-    res.status(403).json({ success: false, error: "Forbidden: Administrator privileges required." });
+    res.status(403).json({ success: false, errorCode: "FORBIDDEN", error: CUSTOMER_MESSAGES.unauthorized });
     return null;
   }
 
@@ -1206,7 +1340,7 @@ router.get("/admin/order-reminders", async (req, res) => {
 
     if (singleOrderId) {
       if (!UUID_REGEX.test(singleOrderId)) {
-        return res.status(400).json({ success: false, error: "Invalid orderId parameter." });
+        return res.status(400).json({ success: false, errorCode: "VALIDATION_ERROR", error: CUSTOMER_MESSAGES.validation });
       }
       const summary = await getOrderPaymentRemindersForOrder(singleOrderId, {
         supabaseClient: adminCtx.supabase
@@ -1233,8 +1367,10 @@ router.get("/admin/order-reminders", async (req, res) => {
       summaries
     });
   } catch (err: any) {
-    console.error("[Admin Order Reminders GET] Error:", err);
-    return res.status(500).json({ success: false, error: err.message || "Failed to retrieve reminder history." });
+    return sendSafeApiError(res, err, {
+      operation: "admin",
+      httpStatus: 500
+    });
   }
 });
 
@@ -1250,7 +1386,7 @@ router.post("/admin/send-payment-reminder", async (req, res) => {
 
     const { orderId } = req.body || {};
     if (!orderId || typeof orderId !== 'string' || !UUID_REGEX.test(orderId.trim())) {
-      return res.status(400).json({ success: false, error: "A valid orderId is required." });
+      return res.status(400).json({ success: false, errorCode: "VALIDATION_ERROR", error: CUSTOMER_MESSAGES.validation });
     }
 
     const result = await sendPendingOrderPaymentReminder({
@@ -1287,8 +1423,11 @@ router.post("/admin/send-payment-reminder", async (req, res) => {
       summary: result.summary
     });
   } catch (err: any) {
-    console.error("[Admin Send Payment Reminder] Error:", err);
-    return res.status(500).json({ success: false, error: err.message || "Failed to send payment reminder." });
+    return sendSafeApiError(res, err, {
+      operation: "admin",
+      orderId: String(req.body?.orderId || ""),
+      httpStatus: 500
+    });
   }
 });
 

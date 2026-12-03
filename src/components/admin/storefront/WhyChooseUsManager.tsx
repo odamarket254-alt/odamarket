@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from '../../../lib/supabase';
 import { Loader2, Save } from 'lucide-react';
+import { notify } from '../../../lib/notify';
+import { notifyAppError, logClientDeveloperError } from '../../../lib/errorHandling';
 
 export function WhyChooseUsManager() {
   const [isLoading, setIsLoading] = useState(true);
@@ -25,7 +27,7 @@ export function WhyChooseUsManager() {
         setSettings(data.value || {});
       }
     } catch (error) {
-      console.error('Error fetching settings:', error);
+      logClientDeveloperError(error, { operation: 'general' });
     } finally {
       setIsLoading(false);
     }
@@ -42,9 +44,9 @@ export function WhyChooseUsManager() {
         });
 
       if (upsertError) throw upsertError;
-      alert('Why Choose Us updated successfully.');
+      notify.success('Why Choose Us updated successfully.');
     } catch (error: any) {
-      alert(error.message || 'Failed to save settings');
+      notifyAppError(error, { operation: 'general' });
     } finally {
       setIsSaving(false);
     }

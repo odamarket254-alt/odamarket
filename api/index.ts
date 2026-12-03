@@ -9,6 +9,8 @@ import debugRoutes from "./debugRoutes.js";
 import notificationRoutes from "../routes/notificationRoutes.js";
 import { handlePayHeroCallback } from "../routes/payheroCallback.js";
 import rateLimit from "express-rate-limit";
+import { apiErrorMiddleware, sendSafeApiError } from "../routes/apiErrorHandler.js";
+import { CUSTOMER_MESSAGES } from "../src/lib/errorMapper.js";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -25,7 +27,7 @@ const apiLimiter = rateLimit({
   max: 100,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: "Too many requests, please try again later." }
+  message: { success: false, error: CUSTOMER_MESSAGES.rateLimited, message: CUSTOMER_MESSAGES.rateLimited }
 });
 
 app.use("/api/webhooks", webhookRoutes);
@@ -55,10 +57,12 @@ function getGCS() {
 
 app.post("/api/notify-verification", async (req, res) => {
   try {
-    const { email, verified, businessName, userId } = req.body;
     res.status(200).json({ success: true, message: "Notification sent successfully." });
   } catch (error) {
-    res.status(500).json({ error: "Failed to send notification." });
+    return sendSafeApiError(res, error, {
+      operation: "notification",
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
   }
 });
 
@@ -67,11 +71,19 @@ app.post("/api/gcs/generate-upload-url", async (req, res) => {
     const gcs = getGCS();
     const bucketName = process.env.GOOGLE_CLOUD_BUCKET_NAME;
     if (!gcs || !bucketName) {
-      return res.status(500).json({ error: "Google Cloud Storage is not fully configured." });
+      return sendSafeApiError(res, new Error("Google Cloud Storage is not fully configured."), {
+        operation: "upload",
+        httpStatus: 500,
+        customerMessage: CUSTOMER_MESSAGES.uploadFailure,
+      });
     }
     const { fileName, contentType } = req.body;
     if (!fileName || !contentType) {
-      return res.status(400).json({ error: "fileName and contentType are required" });
+      return res.status(400).json({
+        success: false,
+        error: CUSTOMER_MESSAGES.validation,
+        message: CUSTOMER_MESSAGES.validation,
+      });
     }
     const uniqueFileName = `${Date.now()}-${fileName.replace(/[^a-zA-Z0-9.-]/g, "_")}`;
     const bucket = gcs.bucket(bucketName);
@@ -85,12 +97,13 @@ app.post("/api/gcs/generate-upload-url", async (req, res) => {
     const publicUrl = `https://storage.googleapis.com/${bucketName}/${uniqueFileName}`;
     res.status(200).json({ signedUrl: url, publicUrl, fileName: uniqueFileName });
   } catch (error) {
-    res.status(500).json({ error: "Failed to generate signed URL" });
+    return sendSafeApiError(res, error, {
+      operation: "upload",
+      customerMessage: CUSTOMER_MESSAGES.uploadFailure,
+    });
   }
 });
 
-app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-  res.status(err.status || 500).json({ error: err.message || "Internal Server Error" });
-});
+app.use(apiErrorMiddleware);
 
 export default app;

@@ -1,5 +1,6 @@
-// @ts-nocheck
 import React, { ErrorInfo, ReactNode } from "react";
+import { AlertTriangle, Home, RefreshCw } from "lucide-react";
+import { CUSTOMER_MESSAGES, logClientDeveloperError } from "../lib/errorHandling";
 
 interface Props {
   children?: ReactNode;
@@ -8,28 +9,32 @@ interface Props {
 
 interface State {
   hasError: boolean;
-  error: Error | null;
-  errorInfo: ErrorInfo | null;
   isAuthError: boolean;
 }
 
 export class ErrorBoundary extends React.Component<Props, State> {
   public state: State = {
     hasError: false,
-    error: null,
-    errorInfo: null,
     isAuthError: false,
   };
 
   public static getDerivedStateFromError(error: Error): State {
-    const isAuthError = error.message?.includes("Refresh Token") || error.message?.includes("refresh_token") || error.message?.includes("Invalid Refresh Token");
-    return { hasError: true, error, errorInfo: null, isAuthError };
+    const msg = String(error?.message || "");
+    const isAuthError =
+      msg.includes("Refresh Token") ||
+      msg.includes("refresh_token") ||
+      msg.includes("Invalid Refresh Token");
+    return { hasError: true, isAuthError };
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error("ErrorBoundary caught an error:", error, errorInfo);
-    
-    // Check for auth errors to handle gracefully
+    logClientDeveloperError(error, {
+      operation: this.state.isAuthError ? "session" : "general",
+      extra: {
+        componentStack: errorInfo?.componentStack?.slice(0, 600),
+      },
+    });
+
     if (this.state.isAuthError) {
       try {
         const keys = Object.keys(window.localStorage);
@@ -38,12 +43,13 @@ export class ErrorBoundary extends React.Component<Props, State> {
             window.localStorage.removeItem(key);
           }
         }
-      } catch (e) {}
-      window.location.href = "/login";
+      } catch {
+        // Ignore storage errors
+      }
+      window.location.href = "/login?expired=true";
       return;
     }
 
-    // Auto-recover once if a stale Vite pre-bundled chunk caused a duplicate React instance or chunk load error
     const msg = error?.message || "";
     const isChunkOrHookMismatch =
       msg.includes("reading 'useContext'") ||
@@ -61,28 +67,62 @@ export class ErrorBoundary extends React.Component<Props, State> {
         if (!lastReload || now - lastReload > 10000) {
           window.sessionStorage.setItem(reloadKey, String(now));
           window.location.reload();
-          return;
         }
-      } catch (e) {}
+      } catch {
+        // Ignore session storage errors
+      }
     }
-    
-    this.setState({ errorInfo });
   }
+
+  private handleReset = () => {
+    this.setState({ hasError: false, isAuthError: false });
+    window.location.reload();
+  };
+
+  private handleGoHome = () => {
+    this.setState({ hasError: false, isAuthError: false });
+    window.location.href = "/";
+  };
 
   public render() {
     if (this.state.hasError) {
       if (this.state.isAuthError) {
-        return null; // Render nothing while redirecting
+        return null;
       }
-      if (this.props.fallback) return this.props.fallback;
+      if (this.props.fallback) {
+        return this.props.fallback;
+      }
       return (
-        <div className="p-4 bg-red-900/50 text-white border border-red-500 rounded-md overflow-auto text-left m-4 relative z-[999999]">
-          <h2 className="text-xl font-bold mb-4">React Error Captured</h2>
-          <pre className="text-sm font-mono p-2 bg-black/50 overflow-x-auto whitespace-pre-wrap">
-            {this.state.error && this.state.error.toString()}
-            {"\n"}
-            {this.state.errorInfo?.componentStack}
-          </pre>
+        <div className="min-h-[70vh] w-full bg-[#FAF5EC] flex items-center justify-center px-4 py-12">
+          <div className="max-w-md w-full bg-[#FFFDF8] border border-[#E8DCC9] rounded-[20px] p-8 text-center shadow-sm">
+            <div className="w-14 h-14 rounded-full bg-orange-50 border border-orange-200 text-[#C65A28] flex items-center justify-center mx-auto mb-5">
+              <AlertTriangle className="w-7 h-7" />
+            </div>
+            <h2 className="text-[22px] font-bold text-[#3A2418] mb-2">
+              We hit a quick snag
+            </h2>
+            <p className="text-[14px] text-[#5F5A54] leading-relaxed mb-6">
+              {CUSTOMER_MESSAGES.general} Your cart and account are safe.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-3 justify-center">
+              <button
+                type="button"
+                onClick={this.handleReset}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#C65A28] hover:bg-[#A0451C] text-white font-semibold text-sm transition-colors"
+              >
+                <RefreshCw className="w-4 h-4" />
+                Try Again
+              </button>
+              <button
+                type="button"
+                onClick={this.handleGoHome}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FAF5EC] hover:bg-[#E8DCC9] text-[#3A2418] border border-[#E8DCC9] font-semibold text-sm transition-colors"
+              >
+                <Home className="w-4 h-4" />
+                Return Home
+              </button>
+            </div>
+          </div>
         </div>
       );
     }

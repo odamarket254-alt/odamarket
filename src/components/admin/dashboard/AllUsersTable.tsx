@@ -16,6 +16,7 @@ import {
   Download,
   AlertCircle
 } from 'lucide-react';
+import { handleAppError, safeFetchJson } from '../../../lib/errorHandling';
 
 export interface UserRecord {
   id: string;
@@ -62,17 +63,14 @@ export default function AllUsersTable() {
     setError(null);
 
     try {
-      const res = await fetch('/api/auth/admin/all-users');
-      if (!res.ok) {
-        throw new Error(`Failed to load users (HTTP ${res.status})`);
-      }
-      const data = await res.json();
+      const data = await safeFetchJson<any>('/api/auth/admin/all-users', {}, { operation: 'general' });
       setUsers(data.users || []);
       if (data.counts) {
         setCounts(data.counts);
       }
     } catch (err: any) {
-      setError(err.message || 'Error fetching users list');
+      const normalized = handleAppError(err, { operation: 'general' });
+      setError(normalized.customerMessage);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -117,15 +115,18 @@ export default function AllUsersTable() {
     setActionNotice(null);
 
     try {
-      const res = await fetch('/api/auth/admin/delete-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: user.id, softDelete: true })
-      });
-      const data = await res.json();
+      const data = await safeFetchJson<any>(
+        '/api/auth/admin/delete-user',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: user.id, softDelete: true })
+        },
+        { operation: 'general' }
+      );
 
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to soft delete user');
+      if (!data.success) {
+        throw new Error('Failed to soft delete user');
       }
 
       setActionNotice({
@@ -152,9 +153,10 @@ export default function AllUsersTable() {
         unconfirmed: !user.isConfirmed ? Math.max(0, prev.unconfirmed - 1) : prev.unconfirmed
       }));
     } catch (err: any) {
+      const normalized = handleAppError(err, { operation: 'general' });
       setActionNotice({
         type: 'error',
-        message: err.message || 'Error soft-deleting user'
+        message: normalized.customerMessage
       });
     } finally {
       setProcessingId(null);
@@ -171,15 +173,18 @@ export default function AllUsersTable() {
     setActionNotice(null);
 
     try {
-      const res = await fetch('/api/auth/admin/restore-user', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: user.id })
-      });
-      const data = await res.json();
+      const data = await safeFetchJson<any>(
+        '/api/auth/admin/restore-user',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: user.id })
+        },
+        { operation: 'general' }
+      );
 
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to restore user');
+      if (!data.success) {
+        throw new Error('Failed to restore user');
       }
 
       setActionNotice({
@@ -206,9 +211,10 @@ export default function AllUsersTable() {
         unconfirmed: !user.isConfirmed ? prev.unconfirmed + 1 : prev.unconfirmed
       }));
     } catch (err: any) {
+      const normalized = handleAppError(err, { operation: 'general' });
       setActionNotice({
         type: 'error',
-        message: err.message || 'Error restoring user'
+        message: normalized.customerMessage
       });
     } finally {
       setProcessingId(null);

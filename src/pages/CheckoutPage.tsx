@@ -37,11 +37,9 @@ import {
   ShieldCheck, 
   MapPin, 
   Clock, 
-  CreditCard,
   Lock,
   Truck,
   RotateCcw,
-  Smartphone,
   Info,
   ChevronRight,
   Headphones
@@ -1659,8 +1657,12 @@ export default function CheckoutPage() {
                     <CheckCircle2 className="w-3 h-3" /> Selected
                   </div>
                   <div className="flex items-center gap-4">
-                    <div className="w-14 h-14 bg-white rounded-[12px] shadow-sm flex items-center justify-center shrink-0">
-                      <Smartphone className="w-8 h-8 text-[#C65A28]" />
+                    <div className="w-14 h-14 bg-white rounded-[12px] shadow-sm flex items-center justify-center shrink-0 p-1 overflow-hidden">
+                      <img
+                        src="/assets/aistudio/image_7405f166.png"
+                        alt="Safaricom M-Pesa"
+                        className="w-full h-full object-contain brightness-[1.11] contrast-[1.06] select-none pointer-events-none"
+                      />
                     </div>
                     <div>
                       <h3 className="text-slate-900 font-bold text-[18px]">M-Pesa STK Push</h3>
@@ -1675,8 +1677,12 @@ export default function CheckoutPage() {
                     Coming Soon
                   </div>
                   <div className="flex items-center gap-4">
-                    <div className="w-14 h-14 bg-white rounded-[12px] shadow-sm flex items-center justify-center shrink-0 text-[#9CA3AF]">
-                      <CreditCard className="w-8 h-8" />
+                    <div className="w-14 h-14 bg-white rounded-[12px] shadow-sm flex items-center justify-center shrink-0 p-1 overflow-hidden">
+                      <img
+                        src="/assets/aistudio/image_4d7b2276.png"
+                        alt="Mastercard and Visa"
+                        className="w-full h-full object-contain select-none pointer-events-none"
+                      />
                     </div>
                     <div>
                       <h3 className="text-slate-700 font-bold text-[18px]">Credit / Debit Card</h3>

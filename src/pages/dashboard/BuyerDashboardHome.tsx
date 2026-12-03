@@ -160,15 +160,17 @@ export function BuyerDashboardHome() {
   const totalOrdersCount = allOrders.length;
   const paidOrdersCount = allOrders.filter(o => o.payment_status === 'success').length;
   const pendingOrders = allOrders.filter(o => 
-    (o.status === 'pending' || o.payment_status === 'pending') && 
-    o.status !== 'cancelled'
+    (o.status === 'pending' || o.payment_status === 'pending' || o.payment_status === 'processing') && 
+    o.status !== 'cancelled' &&
+    o.payment_status !== 'cancelled' &&
+    o.payment_status !== 'failed'
   );
   const activeProcessingOrders = allOrders.filter(o =>
     o.payment_status === 'success' &&
     ['confirmed', 'processing', 'out_for_delivery', 'shipped'].includes(o.status)
   );
   const deliveredOrdersCount = allOrders.filter(o => o.status === 'delivered' && o.payment_status === 'success').length;
-  const cancelledOrdersCount = allOrders.filter(o => o.status === 'cancelled' || o.payment_status === 'failed' || o.payment_status === 'abandoned').length;
+  const cancelledOrdersCount = allOrders.filter(o => o.status === 'cancelled' || o.payment_status === 'failed' || o.payment_status === 'abandoned' || o.payment_status === 'cancelled').length;
 
   // Active delivery (first non-finalized paid order, or pending order)
   const activeOrder = activeProcessingOrders[0] || pendingOrders[0] || null;

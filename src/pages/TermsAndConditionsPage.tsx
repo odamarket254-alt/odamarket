@@ -261,13 +261,13 @@ export default function TermsAndConditionsPage() {
             <div className="space-y-4 text-[#5F5A54] leading-relaxed">
               <ul className="list-disc pl-5 space-y-2">
                 <li>
-                  <strong className="text-[#3A2418]">Supported Payment Method:</strong> At checkout, ODA Market processes payments in <strong className="text-[#3A2418]">Kenyan Shillings (KES)</strong> via <strong className="text-[#3A2418]">Safaricom M-Pesa</strong> (powered by the Paystack payment gateway).
+                  <strong className="text-[#3A2418]">Supported Payment Method:</strong> At checkout, ODA Market processes payments in <strong className="text-[#3A2418]">Kenyan Shillings (KES)</strong> via <strong className="text-[#3A2418]">Safaricom M-Pesa STK Push</strong> (powered by the PayHero payment gateway).
                 </li>
                 <li>
-                  <strong className="text-[#3A2418]">Payment Verification:</strong> Every transaction is verified server-side against Paystack&apos;s verification API and/or HMAC-SHA512 signed Paystack webhooks. An order is only confirmed (<code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">status: &apos;processing&apos;</code>, <code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">payment_status: &apos;success&apos;</code>) when Paystack confirms a successful transaction in <code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">KES</code> for the exact order total.
+                  <strong className="text-[#3A2418]">Payment Verification:</strong> Every transaction is verified server-side against PayHero&apos;s authoritative transaction status API. An order is only confirmed (<code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">status: &apos;processing&apos;</code>, <code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">payment_status: &apos;success&apos;</code>) when PayHero confirms a successful M-Pesa transaction in <code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">KES</code> for the exact order total.
                 </li>
                 <li>
-                  <strong className="text-[#3A2418]">Abandoned or Failed Payments:</strong> If the payment window is closed without reference or if Paystack reports a failed transaction, the order is marked as <code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">abandoned</code> or <code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">failed</code>, no stock is deducted, and an automated payment-failure notification email is sent.
+                  <strong className="text-[#3A2418]">Cancelled or Failed Payments:</strong> If the M-Pesa STK Push prompt is cancelled or fails, the order is marked as <code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">cancelled</code> or <code className="text-xs bg-[#FAF5EC] px-1.5 py-0.5 rounded border border-[#E8DCC9]">failed</code>, no stock is deducted, and you can safely retry payment at any time.
                 </li>
               </ul>
             </div>

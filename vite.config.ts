@@ -75,7 +75,7 @@ export default defineConfig(() => {
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
-            // 1. Explicitly NetworkOnly for Supabase, API, and Paystack (never cache private data or auth)
+            // 1. Explicitly NetworkOnly for Supabase, API, and PayHero (never cache private data, payments, or auth)
             {
               urlPattern: /^https:\/\/.*\.supabase\.co\/.*/i,
               handler: 'NetworkOnly',
@@ -85,7 +85,7 @@ export default defineConfig(() => {
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^https:\/\/api\.paystack\.co\/.*/i,
+              urlPattern: /^https:\/\/backend\.payhero\.co\.ke\/.*/i,
               handler: 'NetworkOnly',
             },
             // 2. Google Fonts stylesheets
@@ -169,6 +169,8 @@ export default defineConfig(() => {
         'lucide-react',
         'sonner',
         'next-themes',
+        '@vercel/analytics',
+        '@vercel/analytics/react',
       ],
     },
     server: {

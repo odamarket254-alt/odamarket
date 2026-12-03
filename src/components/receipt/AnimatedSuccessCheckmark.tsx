@@ -86,7 +86,7 @@ export const AnimatedSuccessCheckmark: React.FC<AnimatedSuccessCheckmarkProps> =
       <div className="mt-4 space-y-1">
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-800 text-xs font-semibold tracking-wide uppercase">
           <span className="w-2 h-2 rounded-full bg-[#2BB673] animate-pulse" />
-          Authoritative Paystack Verified
+          M-Pesa PayHero Verified
         </div>
 
         <h2 className="text-2xl sm:text-3xl font-extrabold text-[#3A2418] tracking-tight">

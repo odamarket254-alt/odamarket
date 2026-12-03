@@ -24,9 +24,9 @@ const fetchKPIData = async () => {
   ] = await Promise.all([
     // Authoritative revenue and orders strictly count verified successful payments
     supabase.from('orders').select('*', { count: 'exact', head: true }).eq('payment_status', 'success').gte('created_at', today.toISOString()),
-    supabase.from('orders').select('*', { count: 'exact', head: true }).or('status.eq.pending,payment_status.eq.pending'),
+    supabase.from('orders').select('*', { count: 'exact', head: true }).or('status.eq.pending,payment_status.eq.pending,payment_status.eq.processing'),
     supabase.from('orders').select('*', { count: 'exact', head: true }).eq('status', 'delivered').eq('payment_status', 'success'),
-    supabase.from('orders').select('*', { count: 'exact', head: true }).or('status.eq.cancelled,payment_status.eq.failed,payment_status.eq.abandoned'),
+    supabase.from('orders').select('*', { count: 'exact', head: true }).or('status.eq.cancelled,payment_status.eq.failed,payment_status.eq.abandoned,payment_status.eq.cancelled'),
     supabase.from('profiles').select('*', { count: 'exact', head: true }).gte('created_at', today.toISOString()),
     supabase.from('products').select('*', { count: 'exact', head: true }),
     supabase.from('profiles').select('*', { count: 'exact', head: true }).eq('role', 'supplier'),

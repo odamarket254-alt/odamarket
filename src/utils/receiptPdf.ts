@@ -118,7 +118,7 @@ export async function downloadDigitalReceiptPdf(
     doc.text(`Order Number: ${orderData.order_number}`, margin, y);
     doc.text(`Date: ${orderData.created_at ? new Date(orderData.created_at).toLocaleString("en-KE") : "N/A"}`, 120, y);
     y += 6;
-    doc.text(`Payment Method: ${orderData.payment_method || "M-Pesa (via Paystack)"}`, margin, y);
+    doc.text(`Payment Method: ${orderData.payment_method || "M-Pesa (via PayHero)"}`, margin, y);
     doc.text(`Transaction Reference: ${orderData.transaction_id || "VERIFIED"}`, 120, y);
     y += 10;
 
@@ -215,7 +215,7 @@ export async function downloadDigitalReceiptPdf(
     doc.setFontSize(9);
     doc.setTextColor(139, 133, 125);
     doc.text("Thank you for shopping with ODA Market!", margin, 275);
-    doc.text("Official electronic receipt verified by Paystack & Resend.", margin, 280);
+    doc.text("Official electronic receipt verified by PayHero M-Pesa & Resend.", margin, 280);
 
     doc.save(finalFileName);
     return true;

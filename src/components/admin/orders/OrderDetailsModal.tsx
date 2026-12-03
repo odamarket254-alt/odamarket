@@ -197,11 +197,31 @@ export function OrderDetailsModal({
                 <p className="flex justify-between items-center pt-1 border-t border-orange-100/60">
                   <span className="text-neutral-500">Payment Status:</span> 
                   <span className={`px-2 py-0.5 rounded text-[11px] font-bold uppercase border ${
-                    isPaid ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'
+                    isPaid
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : ['failed', 'abandoned', 'cancelled'].includes(String(order.payment_status || '').toLowerCase())
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : 'bg-amber-50 text-amber-700 border-amber-200'
                   }`}>
                     {isPaid ? 'PAID ✓' : (order.payment_status || 'PENDING')}
                   </span>
                 </p>
+                {(order.mpesa_receipt_number || parsedNotes?.mpesa_receipt_number) && (
+                  <p className="flex justify-between items-center">
+                    <span className="text-neutral-500">M-Pesa Receipt:</span>
+                    <span className="font-mono font-bold text-emerald-700">
+                      {order.mpesa_receipt_number || parsedNotes?.mpesa_receipt_number}
+                    </span>
+                  </p>
+                )}
+                {(order.payhero_reference || parsedNotes?.payhero_reference) && (
+                  <p className="flex justify-between items-center">
+                    <span className="text-neutral-500">PayHero Ref:</span>
+                    <span className="font-mono text-[11px] font-semibold text-neutral-700 truncate max-w-[175px]">
+                      {order.payhero_reference || parsedNotes?.payhero_reference}
+                    </span>
+                  </p>
+                )}
               </div>
             </div>
           </div>

@@ -1,5 +1,5 @@
 import { sendOrderConfirmationEmail, sendOrderConfirmationEmailForOrder } from "./emailService.js";
-import { handlePaystackWebhook } from "./routes/paystackWebhook.js";
+import { handlePayHeroCallback } from "./routes/payheroCallback.js";
 import express from "express";
 import os from "os";
 import fsModule from "fs";
@@ -83,14 +83,12 @@ async function startServer() {
   app.set("trust proxy", 1);
   const PORT = 3000;
 
-  // Webhook must be parsed as raw buffer for cryptographic signature verification
-  const paystackWebhookRawParser = express.raw({ type: '*/*' });
-  app.post("/api/webhook/paystack", paystackWebhookRawParser, handlePaystackWebhook);
-  app.post("/api/webhooks/paystack", paystackWebhookRawParser, handlePaystackWebhook);
-  app.post("/api/checkout/paystack-webhook", paystackWebhookRawParser, handlePaystackWebhook);
-  app.post("/api/paystack/webhook", paystackWebhookRawParser, handlePaystackWebhook);
-
   app.use(express.json({ limit: "50mb" })); // Increase limit for file uploads
+
+  // PayHero M-Pesa STK Push callback routes (mounted before rate limiter)
+  app.post("/api/payhero/callback", handlePayHeroCallback);
+  app.post("/api/webhooks/payhero", handlePayHeroCallback);
+  app.post("/api/checkout/payhero-callback", handlePayHeroCallback);
 
   // Image optimization proxy - mounted before strict API rate limiting to prevent image loads exhausting API quota
   app.use("/api/image", imageRoutes);

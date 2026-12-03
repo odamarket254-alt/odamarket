@@ -378,6 +378,26 @@ html, body {
   background-position: -6px -6px;
 }
 
+/* Notched Receipt Ticket Card (Top & Bottom Semicircular Cutouts) */
+.receipt-ticket-shell {
+  filter: drop-shadow(0 22px 44px rgba(58, 36, 24, 0.11)) drop-shadow(0 4px 12px rgba(58, 36, 24, 0.05));
+}
+
+.receipt-ticket-card {
+  -webkit-mask-image:
+    radial-gradient(circle 16px at 50% 0%, transparent 15.5px, #000 16px),
+    radial-gradient(circle 16px at 50% 100%, transparent 15.5px, #000 16px);
+  mask-image:
+    radial-gradient(circle 16px at 50% 0%, transparent 15.5px, #000 16px),
+    radial-gradient(circle 16px at 50% 100%, transparent 15.5px, #000 16px);
+  -webkit-mask-size: 100% 51%;
+  mask-size: 100% 51%;
+  -webkit-mask-position: top, bottom;
+  mask-position: top, bottom;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+
 /* Print Media Styles: Print only the receipt element cleanly */
 @media print {
   /* Hide overall page background, headers, footers, buttons, navigation, and floating widgets */
@@ -399,17 +419,27 @@ html, body {
     visibility: visible !important;
   }
 
+  .receipt-ticket-shell {
+    filter: none !important;
+  }
+
+  .receipt-ticket-card {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+
   #receipt-printable-container {
     position: absolute !important;
     left: 0 !important;
     top: 0 !important;
     width: 100% !important;
-    max-width: 600px !important;
+    max-width: 520px !important;
     margin: 0 auto !important;
-    padding: 12px !important;
+    padding: 20px !important;
     background: #ffffff !important;
     box-shadow: none !important;
-    border: 1px solid #d1d5db !important;
+    border: 1px solid #e5e7eb !important;
+    border-radius: 12px !important;
     page-break-inside: avoid !important;
   }
 

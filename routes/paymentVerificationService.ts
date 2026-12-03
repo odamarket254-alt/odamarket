@@ -1,18 +1,35 @@
-import crypto from 'crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { sendOrderSMS } from '../src/lib/sms.js';
 import {
   sendOrderConfirmationEmailForOrder,
   sendPaymentFailedEmailForOrder
 } from '../emailService.js';
+import {
+  queryPayHeroTransactionStatus,
+  insertPaymentAuditLog,
+  isMissingPaymentTableError,
+  FetchLike
+} from './payheroService.js';
 
-// Structured logging helper that sanitizes sensitive data (excluding secrets and card/token details)
-export function logPaymentEvent(level: 'info' | 'warn' | 'error', event: string, details: Record<string, any>) {
+// Structured logging helper that sanitizes sensitive data
+export function logPaymentEvent(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  details: Record<string, any>
+) {
   const sanitized = { ...details };
-  // Redact secrets, auth tokens, and full card details if present
-  const keysToRedact = ['authorization', 'secret', 'key', 'token', 'card_number', 'cvv', 'password'];
+  const keysToRedact = [
+    'authorization',
+    'secret',
+    'key',
+    'token',
+    'card_number',
+    'cvv',
+    'password',
+    'username'
+  ];
   for (const k of Object.keys(sanitized)) {
-    if (keysToRedact.some(red => k.toLowerCase().includes(red))) {
+    if (keysToRedact.some((red) => k.toLowerCase().includes(red))) {
       sanitized[k] = '[REDACTED]';
     }
   }
@@ -27,24 +44,32 @@ export function logPaymentEvent(level: 'info' | 'warn' | 'error', event: string,
   }
 }
 
-// In-flight mutex per order ID to prevent race conditions between concurrent /verify and webhook calls
+// In-flight mutex per order ID / reference to prevent race conditions between concurrent verify & callback calls
 const inFlightVerificationLocks = new Map<string, Promise<VerificationResult>>();
 
 export interface VerificationResult {
   success: boolean;
-  status: 'paid' | 'pending' | 'failed' | 'abandoned';
+  status: 'paid' | 'pending' | 'processing' | 'failed' | 'cancelled' | 'abandoned';
   orderId: string;
   order?: any;
   profile?: any;
   items?: any[];
+  mpesaReceiptNumber?: string;
+  payheroReference?: string;
+  externalReference?: string;
   message: string;
   isDuplicateOrAlreadyProcessed?: boolean;
   retryable?: boolean;
 }
 
-function getSupabase(): SupabaseClient | null {
-  const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "").trim().replace(/^["']|["']$/g, "");
-  const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim().replace(/^["']|["']$/g, "");
+function getSupabase(override?: SupabaseClient): SupabaseClient | null {
+  if (override) return override;
+  const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
   if (!supabaseUrl || !supabaseServiceKey) {
     return null;
   }
@@ -66,36 +91,128 @@ export function normalizeAlphanumeric(str: string | null | undefined): string {
   return String(str || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 }
 
+function safeParseNotes(rawNotes: any): Record<string, any> {
+  if (!rawNotes) return {};
+  if (typeof rawNotes === 'object') return { ...rawNotes };
+  if (typeof rawNotes === 'string' && rawNotes.trim()) {
+    try {
+      return JSON.parse(rawNotes);
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+async function safeUpdateOrderColumns(
+  supabase: SupabaseClient,
+  orderId: string,
+  primaryFields: Record<string, any>,
+  fallbackFields: Record<string, any>,
+  options: { onlyIfNotSuccess?: boolean; requireSelect?: boolean } = {}
+): Promise<{ data: any; error: any }> {
+  const runUpdate = async (fields: Record<string, any>) => {
+    let q: any = supabase.from('orders').update(fields).eq('id', orderId);
+    if (options.onlyIfNotSuccess) {
+      q = q.neq('payment_status', 'success');
+    }
+    if (options.requireSelect) {
+      return q.select().maybeSingle();
+    }
+    return q;
+  };
+
+  let res = await runUpdate(primaryFields);
+  if (res.error && isMissingPaymentTableError(res.error)) {
+    res = await runUpdate(fallbackFields);
+  }
+  return res;
+}
+
+async function safeUpdatePaymentTransaction(
+  supabase: SupabaseClient,
+  filter: { id?: string; externalReference?: string; payheroReference?: string },
+  fields: Record<string, any>,
+  onlyIfNotSuccessful = false
+): Promise<void> {
+  try {
+    let q: any = supabase
+      .from('payment_transactions')
+      .update({ ...fields, updated_at: new Date().toISOString() });
+
+    if (filter.id) {
+      q = q.eq('id', filter.id);
+    } else if (filter.payheroReference) {
+      q = q.eq('payhero_reference', filter.payheroReference);
+    } else if (filter.externalReference) {
+      q = q.eq('external_reference', filter.externalReference);
+    } else {
+      return;
+    }
+
+    if (onlyIfNotSuccessful) {
+      q = q.neq('payment_status', 'successful');
+    }
+
+    const { error } = await q;
+    if (error && !isMissingPaymentTableError(error)) {
+      logPaymentEvent('warn', 'PAYMENT_TX_UPDATE_WARN', { filter, error: error.message });
+    }
+  } catch {
+    // Non-fatal if migration hasn't created payment_transactions yet
+  }
+}
+
 /**
- * Authoritatively verifies a Paystack transaction and processes order status,
- * stock deduction, and notifications idempotently.
+ * Authoritatively verifies a PayHero transaction using GET /api/v2/transaction-status
+ * and updates payment_transactions, orders, stock, and notifications idempotently.
  */
 export async function processAuthoritativePaymentVerification({
   orderId,
   reference,
+  payheroReference,
+  checkoutRequestId,
+  callbackPayload,
+  callbackAmount,
+  callbackMpesaReceipt,
   source,
   authenticatedUserId,
-  isAdmin = false
+  isAdmin = false,
+  fetchImpl = fetch,
+  supabaseClient
 }: {
-  orderId: string;
-  reference: string;
+  orderId?: string;
+  reference?: string;
+  payheroReference?: string;
+  checkoutRequestId?: string;
+  callbackPayload?: any;
+  callbackAmount?: number | null;
+  callbackMpesaReceipt?: string;
   source: 'inline_checkout' | 'webhook' | 'admin_manual';
   authenticatedUserId?: string;
   isAdmin?: boolean;
+  fetchImpl?: FetchLike;
+  supabaseClient?: SupabaseClient;
 }): Promise<VerificationResult> {
   let cleanOrderId = normalizeUuid(orderId || '');
-  const cleanRef = (reference || '').trim();
+  const cleanRef = String(reference || '').trim();
+  const cleanHeroRef = String(payheroReference || '').trim();
+  const cleanCheckoutReqId = String(checkoutRequestId || '').trim();
 
-  // Deduplicate concurrent verification requests for the same orderId or reference
-  const lockKey = cleanOrderId || cleanRef;
+  const lockKey = cleanOrderId || cleanHeroRef || cleanRef || cleanCheckoutReqId;
   const existingLock = lockKey ? inFlightVerificationLocks.get(lockKey) : null;
   if (existingLock) {
-    logPaymentEvent('info', 'PAYMENT_CONCURRENT_LOCK_REUSED', { orderId: cleanOrderId, reference: cleanRef, source });
+    logPaymentEvent('info', 'PAYMENT_CONCURRENT_LOCK_REUSED', {
+      orderId: cleanOrderId,
+      reference: cleanRef,
+      payheroReference: cleanHeroRef,
+      source
+    });
     return existingLock;
   }
 
   const executionPromise = (async (): Promise<VerificationResult> => {
-    const supabase = getSupabase();
+    const supabase = getSupabase(supabaseClient);
     if (!supabase) {
       logPaymentEvent('error', 'SUPABASE_CONFIG_MISSING', { orderId: cleanOrderId });
       return {
@@ -107,7 +224,67 @@ export async function processAuthoritativePaymentVerification({
       };
     }
 
-    // 1. Fetch current order state by ID, order_number, or payment_reference
+    // 1. Resolve matching payment_transactions record (if migrated)
+    let matchedTx: any = null;
+    try {
+      if (cleanHeroRef) {
+        const { data, error } = await supabase
+          .from('payment_transactions')
+          .select('*')
+          .eq('payhero_reference', cleanHeroRef)
+          .maybeSingle();
+        if (!error && data) matchedTx = data;
+      }
+      if (!matchedTx && cleanRef) {
+        const { data, error } = await supabase
+          .from('payment_transactions')
+          .select('*')
+          .eq('external_reference', cleanRef)
+          .maybeSingle();
+        if (!error && data) matchedTx = data;
+      }
+      if (!matchedTx && cleanCheckoutReqId) {
+        const { data, error } = await supabase
+          .from('payment_transactions')
+          .select('*')
+          .eq('checkout_request_id', cleanCheckoutReqId)
+          .maybeSingle();
+        if (!error && data) matchedTx = data;
+      }
+      if (!matchedTx && cleanOrderId) {
+        const { data, error } = await supabase
+          .from('payment_transactions')
+          .select('*')
+          .eq('order_id', cleanOrderId)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (!error && data) matchedTx = data;
+      }
+    } catch {
+      // Fallback gracefully if payment_transactions table doesn't exist yet
+    }
+
+    if (matchedTx && cleanOrderId && matchedTx.order_id !== cleanOrderId) {
+      logPaymentEvent('error', 'PAYMENT_REFERENCE_ORDER_MISMATCH', {
+        orderId: cleanOrderId,
+        txOrderId: matchedTx.order_id,
+        reference: cleanRef,
+        payheroReference: cleanHeroRef
+      });
+      return {
+        success: false,
+        status: 'failed',
+        orderId: cleanOrderId,
+        message: 'Payment reference is not associated with this order'
+      };
+    }
+
+    if (!cleanOrderId && matchedTx?.order_id) {
+      cleanOrderId = matchedTx.order_id;
+    }
+
+    // 2. Fetch order by ID, order_number, payment_reference, or payhero_reference
     let order: any = null;
     if (cleanOrderId) {
       const { data: orderById } = await supabase
@@ -142,8 +319,24 @@ export async function processAuthoritativePaymentVerification({
       }
     }
 
+    if (!order && cleanHeroRef) {
+      const { data: orderByHeroRef, error: heroColErr } = await supabase
+        .from('orders')
+        .select('*')
+        .eq('payhero_reference', cleanHeroRef)
+        .maybeSingle();
+      if (!heroColErr && orderByHeroRef) {
+        order = orderByHeroRef;
+        cleanOrderId = orderByHeroRef.id;
+      }
+    }
+
     if (!order) {
-      logPaymentEvent('warn', 'ORDER_NOT_FOUND', { orderId: cleanOrderId, reference: cleanRef });
+      logPaymentEvent('warn', 'ORDER_NOT_FOUND', {
+        orderId: cleanOrderId,
+        reference: cleanRef,
+        payheroReference: cleanHeroRef
+      });
       return {
         success: false,
         status: 'failed',
@@ -152,7 +345,7 @@ export async function processAuthoritativePaymentVerification({
       };
     }
 
-    // 2. Validate Ownership if user is authenticated (and not webhook or admin)
+    // 3. Enforce Order Ownership on Buyer Checkout Calls
     if (source === 'inline_checkout' && !isAdmin && authenticatedUserId) {
       const orderOwner = order.user_id || order.customer_id || order.buyer_id;
       if (orderOwner && orderOwner !== authenticatedUserId) {
@@ -170,24 +363,36 @@ export async function processAuthoritativePaymentVerification({
       }
     }
 
-    // 3. Check if already authoritatively marked paid
+    const parsedNotes = safeParseNotes(order.notes);
+
+    // 4. Idempotency: If order is already paid, return verified result without re-charging/re-deducting
     if (order.payment_status === 'success') {
       logPaymentEvent('info', 'ORDER_ALREADY_VERIFIED_AS_PAID', {
         orderId: cleanOrderId,
-        reference: order.payment_reference,
-        incomingReference: cleanRef,
+        externalReference: order.payment_reference,
+        payheroReference: order.payhero_reference || parsedNotes.payhero_reference,
+        mpesaReceiptNumber: order.mpesa_receipt_number || parsedNotes.mpesa_receipt_number,
         source
       });
 
-      // Ensure confirmation email was safely recorded/sent
       try {
         await sendOrderConfirmationEmailForOrder(cleanOrderId);
-      } catch (e) {
-        logPaymentEvent('warn', 'IDEMPOTENT_EMAIL_DISPATCH_WARN', { orderId: cleanOrderId, error: (e as any)?.message });
+      } catch (e: any) {
+        logPaymentEvent('warn', 'IDEMPOTENT_EMAIL_DISPATCH_WARN', {
+          orderId: cleanOrderId,
+          error: e?.message
+        });
       }
 
-      const { data: items } = await supabase.from('order_items').select('*').eq('order_id', cleanOrderId);
-      const { data: profile } = await supabase.from('profiles').select('*').eq('id', order.user_id).maybeSingle();
+      const { data: items } = await supabase
+        .from('order_items')
+        .select('*')
+        .eq('order_id', cleanOrderId);
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', order.user_id)
+        .maybeSingle();
 
       return {
         success: true,
@@ -196,310 +401,58 @@ export async function processAuthoritativePaymentVerification({
         order,
         profile,
         items: items || [],
+        mpesaReceiptNumber: order.mpesa_receipt_number || parsedNotes.mpesa_receipt_number || undefined,
+        payheroReference: order.payhero_reference || parsedNotes.payhero_reference || undefined,
+        externalReference: order.payment_reference || undefined,
         message: 'Order is already authoritatively verified as paid',
         isDuplicateOrAlreadyProcessed: true
       };
     }
 
-    // 4. Missing reference check
-    if (!cleanRef) {
+    // 5. Resolve ExternalReference & PayHero Reference and verify association with THIS order
+    const sanitizeHeroRef = (v: any) => {
+      const s = String(v || '').trim();
+      return s && !s.startsWith('ord_') ? s : '';
+    };
+    const effectiveExternalRef =
+      cleanRef || matchedTx?.external_reference || order.payment_reference || parsedNotes.payment_reference || '';
+    const effectivePayheroRef =
+      sanitizeHeroRef(cleanHeroRef) ||
+      sanitizeHeroRef(matchedTx?.payhero_reference) ||
+      sanitizeHeroRef(order.payhero_reference) ||
+      sanitizeHeroRef(parsedNotes.payhero_reference) ||
+      '';
+
+    const referenceToQuery = effectivePayheroRef || effectiveExternalRef;
+
+    if (!referenceToQuery) {
       logPaymentEvent('warn', 'MISSING_PAYMENT_REFERENCE', { orderId: cleanOrderId, source });
-      await supabase
-        .from('orders')
-        .update({ payment_status: 'abandoned', updated_at: new Date().toISOString() })
-        .eq('id', cleanOrderId)
-        .eq('payment_status', 'pending');
-
-      return {
-        success: false,
-        status: 'abandoned',
-        orderId: cleanOrderId,
-        message: 'Missing Paystack payment reference'
-      };
-    }
-
-    // 5. Reference format & association check
-    const normalizeId = (id: string | null | undefined) => String(id || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-    const normOrderId = normalizeId(cleanOrderId);
-    let referenceBelongsToOrder = false;
-
-    // A. Direct match with order's pre-stored payment_reference
-    if (order.payment_reference && order.payment_reference === cleanRef) {
-      referenceBelongsToOrder = true;
-    }
-
-    // B. Embedded order ID in reference (e.g. ord_<orderId>_<random>)
-    if (cleanRef.startsWith('ord_')) {
-      const parts = cleanRef.split('_');
-      if (parts.length >= 2 && normalizeId(parts[1]) === normOrderId) {
-        referenceBelongsToOrder = true;
-      }
-    }
-
-    // 6. Check reference uniqueness across orders (prevent reusing a reference from another already-paid order)
-    const { data: existingPaidRefOrder } = await supabase
-      .from('orders')
-      .select('id, payment_status')
-      .eq('payment_reference', cleanRef)
-      .eq('payment_status', 'success')
-      .neq('id', cleanOrderId)
-      .maybeSingle();
-
-    if (existingPaidRefOrder) {
-      logPaymentEvent('error', 'DUPLICATE_PAYMENT_REFERENCE_ATTEMPT', {
-        orderId: cleanOrderId,
-        reference: cleanRef,
-        existingOrderId: existingPaidRefOrder.id
-      });
-      return {
-        success: false,
-        status: 'failed',
-        orderId: cleanOrderId,
-        message: 'This payment reference was already used for another completed order'
-      };
-    }
-
-    // 7. Verify with Paystack API
-    const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || '').trim().replace(/^["']|["']$/g, '');
-    if (!paystackSecret) {
-      logPaymentEvent('error', 'PAYSTACK_SECRET_MISSING', { orderId: cleanOrderId });
       return {
         success: false,
         status: 'pending',
         orderId: cleanOrderId,
-        message: 'Server payment configuration missing. Payment remains pending verification.',
-        retryable: true
-      };
-    }
-
-    let verifyData: any;
-    try {
-      const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`, {
-        headers: {
-          'Authorization': `Bearer ${paystackSecret}`,
-          'Content-Type': 'application/json'
-        }
-      });
-
-      if (!verifyRes.ok && verifyRes.status >= 500) {
-        // Paystack temporary server error - leave pending and allow retry
-        logPaymentEvent('warn', 'PAYSTACK_API_TEMPORARY_ERROR', {
-          orderId: cleanOrderId,
-          reference: cleanRef,
-          httpStatus: verifyRes.status
-        });
-        return {
-          success: false,
-          status: 'pending',
-          orderId: cleanOrderId,
-          message: 'Payment gateway temporarily unreachable. Payment status left as pending for automatic retry.',
-          retryable: true
-        };
-      }
-
-      verifyData = await verifyRes.json();
-    } catch (networkErr: any) {
-      logPaymentEvent('warn', 'PAYSTACK_VERIFY_NETWORK_ERROR', {
-        orderId: cleanOrderId,
-        reference: cleanRef,
-        error: networkErr.message
-      });
-      return {
-        success: false,
-        status: 'pending',
-        orderId: cleanOrderId,
-        message: 'Network error communicating with payment gateway. Transaction left pending for retry.',
-        retryable: true
-      };
-    }
-
-    // 8. Validate Paystack verification response structure
-    if (!verifyData?.status) {
-      logPaymentEvent('warn', 'PAYSTACK_VERIFICATION_INVALID_DATA', {
-        orderId: cleanOrderId,
-        reference: cleanRef,
-        verifyData
-      });
-      return {
-        success: false,
-        status: 'pending',
-        orderId: cleanOrderId,
-        message: verifyData?.message || 'Transaction could not be verified yet. Left as pending.',
-        retryable: true
-      };
-    }
-
-    const gatewayStatus = String(verifyData.data?.status || '').toLowerCase();
-    const gatewayResponse = verifyData.data?.gateway_response || verifyData.message || 'Transaction in progress';
-
-    // ASYNCHRONOUS M-PESA CHECK:
-    // If transaction is still ongoing, pending, queued, or awaiting OTP / phone PIN:
-    if (['pending', 'ongoing', 'processing', 'queued', 'send_otp'].includes(gatewayStatus)) {
-      logPaymentEvent('info', 'PAYMENT_PENDING_ASYNC_GATEWAY', {
-        orderId: cleanOrderId,
-        reference: cleanRef,
-        gatewayStatus,
-        gatewayResponse
-      });
-
-      // Ensure reference is recorded on order without changing payment_status from pending
-      await supabase
-        .from('orders')
-        .update({
-          payment_reference: cleanRef,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', cleanOrderId)
-        .eq('payment_status', 'pending');
-
-      return {
-        success: false,
-        status: 'pending',
-        orderId: cleanOrderId,
-        message: 'Payment is being processed by Safaricom M-Pesa. Please check your phone and enter your PIN if prompted.',
-        retryable: true
-      };
-    }
-
-    // IF ABANDONED (e.g. user closed the modal before sending STK prompt):
-    if (gatewayStatus === 'abandoned') {
-      logPaymentEvent('info', 'PAYMENT_ABANDONED_OR_CLOSED', {
-        orderId: cleanOrderId,
-        reference: cleanRef,
-        gatewayResponse
-      });
-
-      return {
-        success: false,
-        status: 'abandoned',
-        orderId: cleanOrderId,
-        message: 'Payment window was closed. Your cart items are saved and you can retry payment whenever you are ready.',
-        retryable: true
-      };
-    }
-
-    // IF EXPLICIT FAILURE (e.g. failed, reversed, declined, cancelled):
-    if (gatewayStatus !== 'success') {
-      logPaymentEvent('warn', 'PAYSTACK_VERIFICATION_FAILED', {
-        orderId: cleanOrderId,
-        reference: cleanRef,
-        gatewayStatus,
-        gatewayResponse
-      });
-
-      await supabase
-        .from('orders')
-        .update({
-          payment_status: 'failed',
-          payment_reference: cleanRef,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', cleanOrderId)
-        .neq('payment_status', 'success');
-
-      try {
-        await sendPaymentFailedEmailForOrder(cleanOrderId, cleanRef);
-      } catch (failEmailErr) {
-        logPaymentEvent('warn', 'PAYMENT_FAILED_EMAIL_ERROR', { orderId: cleanOrderId, error: (failEmailErr as any)?.message });
-      }
-
-      return {
-        success: false,
-        status: 'failed',
-        orderId: cleanOrderId,
-        message: `Payment failed: ${gatewayResponse}`,
+        message: 'No M-Pesa payment attempt has been initiated for this order yet.',
         retryable: false
       };
     }
 
-    // Check C: Match with Paystack transaction metadata and order notes
-    const normOrderNum = normalizeAlphanumeric(order.order_number);
-
-    // Safely parse Paystack metadata whether it's an object or a JSON string
-    let parsedMetadata: any = {};
-    const rawMetadata = verifyData.data?.metadata;
-    if (typeof rawMetadata === 'string' && rawMetadata.trim()) {
-      try {
-        parsedMetadata = JSON.parse(rawMetadata);
-      } catch {
-        parsedMetadata = {};
-      }
-    } else if (rawMetadata && typeof rawMetadata === 'object') {
-      parsedMetadata = rawMetadata;
-    }
-
-    // Safely parse order notes for stored references
-    let parsedNotes: any = {};
-    if (typeof order.notes === 'string' && order.notes.trim()) {
-      try {
-        parsedNotes = JSON.parse(order.notes);
-      } catch {
-        parsedNotes = {};
-      }
-    } else if (order.notes && typeof order.notes === 'object') {
-      parsedNotes = order.notes;
-    }
-
-    // Check previously stored references in notes
-    const pastRefs: string[] = Array.isArray(parsedNotes?.payment_references)
-      ? parsedNotes.payment_references
-      : [parsedNotes?.payment_reference].filter(Boolean);
-    if (pastRefs.some((r: string) => normalizeAlphanumeric(r) === normalizeAlphanumeric(cleanRef))) {
-      referenceBelongsToOrder = true;
-    }
-
-    const metaOrderId = parsedMetadata.order_id || parsedMetadata.orderId || parsedMetadata.orderID;
-    const metaOrderNum = parsedMetadata.order_number || parsedMetadata.orderNumber;
-
-    if (metaOrderId && (normalizeAlphanumeric(metaOrderId) === normOrderId || normalizeAlphanumeric(metaOrderId) === normOrderNum)) {
-      referenceBelongsToOrder = true;
-    }
-    if (metaOrderNum && normOrderNum && (normalizeAlphanumeric(metaOrderNum) === normOrderNum || normalizeAlphanumeric(metaOrderNum) === normOrderId)) {
-      referenceBelongsToOrder = true;
-    }
-    if (Array.isArray(parsedMetadata.custom_fields)) {
-      for (const field of parsedMetadata.custom_fields) {
-        const valNorm = normalizeAlphanumeric(field?.value);
-        if (valNorm && (valNorm === normOrderId || (normOrderNum && valNorm === normOrderNum))) {
-          referenceBelongsToOrder = true;
-          break;
-        }
-      }
-    }
-
-    // Check D: If not matched yet, check whether reference or metadata is explicitly from ANOTHER actual order
-    if (!referenceBelongsToOrder) {
-      let conflictingTarget: string | null = null;
-      if (cleanRef.startsWith('ord_')) {
-        const parts = cleanRef.split('_');
-        if (parts.length >= 2) {
-          const candidate = normalizeAlphanumeric(parts[1]);
-          if (candidate && candidate !== normOrderId && candidate !== normOrderNum) {
-            conflictingTarget = parts[1];
-          }
-        }
-      }
-      if (metaOrderId && normalizeAlphanumeric(metaOrderId) !== normOrderId && normalizeAlphanumeric(metaOrderId) !== normOrderNum) {
-        conflictingTarget = String(metaOrderId);
-      }
-
-      // If conflictingTarget is identified, verify if it actually corresponds to a distinct existing order
-      if (conflictingTarget) {
-        const cleanCandidate = normalizeUuid(conflictingTarget);
-        const { data: realOtherOrder } = await supabase
-          .from('orders')
-          .select('id, user_id')
-          .or(`id.eq.${cleanCandidate},order_number.eq.${conflictingTarget}`)
-          .neq('id', cleanOrderId)
-          .maybeSingle();
-
-        if (realOtherOrder) {
+    // Ensure embedded order ID inside external reference (ord_<orderId>_...) matches this order
+    if (effectiveExternalRef.startsWith('ord_')) {
+      const parts = effectiveExternalRef.split('_');
+      if (parts.length >= 2) {
+        const candidateNorm = normalizeAlphanumeric(parts[1]);
+        const orderNorm = normalizeAlphanumeric(cleanOrderId);
+        const orderNumNorm = normalizeAlphanumeric(order.order_number);
+        const matchesOrderUuid =
+          candidateNorm &&
+          (candidateNorm === orderNorm ||
+            (candidateNorm.length >= 12 && orderNorm.startsWith(candidateNorm)));
+        const matchesOrderNum = Boolean(orderNumNorm && candidateNorm === orderNumNorm);
+        if (candidateNorm && !matchesOrderUuid && !matchesOrderNum) {
           logPaymentEvent('error', 'PAYMENT_REFERENCE_ORDER_MISMATCH', {
             orderId: cleanOrderId,
-            reference: cleanRef,
-            storedRef: order.payment_reference,
-            conflictingTarget,
-            realOtherOrderId: realOtherOrder.id
+            effectiveExternalRef,
+            candidate: parts[1]
           });
           return {
             success: false,
@@ -509,93 +462,534 @@ export async function processAuthoritativePaymentVerification({
           };
         }
       }
+    }
 
-      // If no conflict with another real order exists, and no other paid order has claimed this reference
-      if (!existingPaidRefOrder) {
-        referenceBelongsToOrder = true;
+    // Prevent reusing a reference already claimed by another paid order
+    if (effectiveExternalRef) {
+      const { data: existingPaidRefOrder } = await supabase
+        .from('orders')
+        .select('id, payment_status')
+        .eq('payment_reference', effectiveExternalRef)
+        .eq('payment_status', 'success')
+        .neq('id', cleanOrderId)
+        .maybeSingle();
+
+      if (existingPaidRefOrder) {
+        logPaymentEvent('error', 'DUPLICATE_PAYMENT_REFERENCE_ATTEMPT', {
+          orderId: cleanOrderId,
+          reference: effectiveExternalRef,
+          existingOrderId: existingPaidRefOrder.id
+        });
+        return {
+          success: false,
+          status: 'failed',
+          orderId: cleanOrderId,
+          message: 'This payment reference was already used for another completed order'
+        };
       }
     }
 
-    // Final verification of reference association
-    if (!referenceBelongsToOrder) {
-      logPaymentEvent('error', 'PAYMENT_REFERENCE_ORDER_MISMATCH', {
+    if (effectivePayheroRef) {
+      try {
+        const { data: otherPaidHeroTx, error: heroTxErr } = await supabase
+          .from('payment_transactions')
+          .select('id, order_id')
+          .eq('payhero_reference', effectivePayheroRef)
+          .eq('payment_status', 'successful')
+          .neq('order_id', cleanOrderId)
+          .maybeSingle();
+        if (!heroTxErr && otherPaidHeroTx) {
+          logPaymentEvent('error', 'DUPLICATE_PAYHERO_REFERENCE_ATTEMPT', {
+            orderId: cleanOrderId,
+            payheroReference: effectivePayheroRef,
+            existingOrderId: otherPaidHeroTx.order_id
+          });
+          return {
+            success: false,
+            status: 'failed',
+            orderId: cleanOrderId,
+            message: 'This PayHero transaction was already applied to another order'
+          };
+        }
+      } catch {
+        // Ignore if table not yet created
+      }
+    }
+
+    // 6. Ensure a PayHero gateway reference exists before calling PayHero transaction-status.
+    // Querying /api/v2/transaction-status with an un-initiated internal "ord_..." reference always returns 404
+    // and would falsely mark a pending order as failed.
+    if (!effectivePayheroRef) {
+      logPaymentEvent('info', 'PAYHERO_REFERENCE_NOT_YET_ISSUED', {
         orderId: cleanOrderId,
-        reference: cleanRef,
-        storedRef: order.payment_reference,
-        metaOrderId
+        externalReference: effectiveExternalRef || undefined,
+        orderPaymentStatus: order.payment_status,
+        txStatus: matchedTx?.payment_status || undefined,
+        source
       });
+      const currentStatus =
+        order.payment_status === 'cancelled' || matchedTx?.payment_status === 'cancelled'
+          ? 'cancelled'
+          : order.payment_status === 'failed' || matchedTx?.payment_status === 'failed'
+          ? 'failed'
+          : 'pending';
       return {
         success: false,
-        status: 'failed',
+        status: currentStatus,
         orderId: cleanOrderId,
-        message: 'Payment reference is not associated with this order'
+        externalReference: effectiveExternalRef || undefined,
+        message:
+          matchedTx?.result_description ||
+          (currentStatus === 'failed'
+            ? 'Previous M-Pesa STK Push could not be initiated. Please retry payment.'
+            : 'No M-Pesa STK Push transaction reference has been issued for this order yet. Click Pay Now to send the prompt.'),
+        retryable: false
       };
     }
 
-    // 9. Validate Amount and Currency in smallest unit (kobo/cents: 1 KES = 100 cents)
-    const expectedAmountSmallestUnit = Math.round(Number(order.total) * 100);
-    const actualAmountSmallestUnit = Number(verifyData.data.amount);
-    const actualCurrency = String(verifyData.data.currency || '').toUpperCase();
+    // Authoritatively verify against PayHero: GET /api/v2/transaction-status?reference=...
+    const statusResult = await queryPayHeroTransactionStatus(effectivePayheroRef, fetchImpl);
 
-    if (actualCurrency !== 'KES' || actualAmountSmallestUnit !== expectedAmountSmallestUnit) {
-      logPaymentEvent('error', 'PAYMENT_AMOUNT_CURRENCY_MISMATCH', {
+    if (callbackPayload && matchedTx?.id) {
+      await safeUpdatePaymentTransaction(supabase, { id: matchedTx.id }, {
+        raw_callback_payload: callbackPayload
+      });
+    }
+
+    if (!statusResult.reachable && statusResult.retryable) {
+      logPaymentEvent('warn', 'PAYHERO_STATUS_UNREACHABLE', {
         orderId: cleanOrderId,
-        expectedAmount: expectedAmountSmallestUnit,
-        actualAmount: actualAmountSmallestUnit,
-        expectedCurrency: 'KES',
-        actualCurrency
+        referenceToQuery,
+        message: statusResult.message,
+        source
+      });
+      return {
+        success: false,
+        status: 'processing',
+        orderId: cleanOrderId,
+        payheroReference: effectivePayheroRef || undefined,
+        externalReference: effectiveExternalRef || undefined,
+        message: statusResult.message,
+        retryable: true
+      };
+    }
+
+    // 7. Cross-verify returned ExternalReference & CheckoutRequestID against this order if PayHero returned them
+    if (
+      statusResult.externalReference &&
+      effectiveExternalRef &&
+      normalizeAlphanumeric(statusResult.externalReference) !== normalizeAlphanumeric(effectiveExternalRef)
+    ) {
+      // Also check if statusResult.externalReference is in order's historical references
+      const pastRefs: string[] = Array.isArray(parsedNotes?.payment_references)
+        ? parsedNotes.payment_references
+        : [];
+      const matchesHistoricalRef = pastRefs.some(
+        (r) => normalizeAlphanumeric(r) === normalizeAlphanumeric(statusResult.externalReference)
+      );
+      if (!matchesHistoricalRef) {
+        logPaymentEvent('error', 'PAYHERO_EXTERNAL_REFERENCE_MISMATCH', {
+          orderId: cleanOrderId,
+          expectedExternalRef: effectiveExternalRef,
+          actualExternalRef: statusResult.externalReference
+        });
+        return {
+          success: false,
+          status: 'failed',
+          orderId: cleanOrderId,
+          message: 'Payment reference mismatch between order and PayHero transaction status.'
+        };
+      }
+    }
+
+    const finalExternalRef = statusResult.externalReference || effectiveExternalRef;
+    const finalPayheroRef = statusResult.payheroReference || effectivePayheroRef;
+    const finalCheckoutReqId =
+      statusResult.checkoutRequestId || matchedTx?.checkout_request_id || order.checkout_request_id || '';
+    const finalMpesaReceipt = statusResult.mpesaReceiptNumber || callbackMpesaReceipt || '';
+
+    await insertPaymentAuditLog(supabase, {
+      orderId: cleanOrderId,
+      paymentReference: finalExternalRef,
+      payheroReference: finalPayheroRef,
+      mpesaReceiptNumber: finalMpesaReceipt || null,
+      eventType: `payhero_verify_${statusResult.outcome}`,
+      status: statusResult.outcome,
+      amountKes: statusResult.amount ?? Number(order.total),
+      source,
+      rawPayload: statusResult.rawResponse || callbackPayload || null
+    });
+
+    // 8. Handle QUEUED / PROCESSING state
+    if (statusResult.outcome === 'processing' || statusResult.outcome === 'pending') {
+      logPaymentEvent('info', 'PAYHERO_PAYMENT_IN_PROGRESS', {
+        orderId: cleanOrderId,
+        externalReference: finalExternalRef,
+        payheroReference: finalPayheroRef,
+        gatewayStatus: statusResult.gatewayStatus,
+        source
       });
 
-      await supabase
-        .from('orders')
-        .update({
-          payment_status: 'failed',
-          payment_reference: cleanRef,
+      if (matchedTx?.id) {
+        await safeUpdatePaymentTransaction(supabase, { id: matchedTx.id }, {
+          payment_status: 'processing',
+          payhero_reference: finalPayheroRef || null,
+          checkout_request_id: finalCheckoutReqId || null,
+          raw_status_response: statusResult.rawResponse || null
+        });
+      }
+
+      const updatedNotes = {
+        ...parsedNotes,
+        payment_provider: 'payhero',
+        paymentMethod: 'M-Pesa (PayHero)',
+        payment_reference: finalExternalRef || parsedNotes.payment_reference,
+        payhero_reference: finalPayheroRef || parsedNotes.payhero_reference,
+        checkout_request_id: finalCheckoutReqId || parsedNotes.checkout_request_id
+      };
+
+      await safeUpdateOrderColumns(
+        supabase,
+        cleanOrderId,
+        {
+          payment_status: 'processing',
+          payment_provider: 'payhero',
+          payment_reference: finalExternalRef || order.payment_reference,
+          payhero_reference: finalPayheroRef || order.payhero_reference,
+          checkout_request_id: finalCheckoutReqId || order.checkout_request_id,
+          notes: JSON.stringify(updatedNotes),
           updated_at: new Date().toISOString()
-        })
-        .eq('id', cleanOrderId)
-        .neq('payment_status', 'success');
+        },
+        {
+          payment_status: 'processing',
+          payment_reference: finalExternalRef || order.payment_reference,
+          notes: JSON.stringify(updatedNotes),
+          updated_at: new Date().toISOString()
+        },
+        { onlyIfNotSuccess: true }
+      );
+
+      return {
+        success: false,
+        status: 'processing',
+        orderId: cleanOrderId,
+        payheroReference: finalPayheroRef || undefined,
+        externalReference: finalExternalRef || undefined,
+        message: 'M-Pesa STK Push is awaiting your PIN confirmation on your phone.',
+        retryable: true
+      };
+    }
+
+    // 9. Handle CANCELLED state (e.g. ResultCode 1032 / cancelled by user)
+    if (statusResult.outcome === 'cancelled') {
+      logPaymentEvent('info', 'PAYHERO_PAYMENT_CANCELLED', {
+        orderId: cleanOrderId,
+        externalReference: finalExternalRef,
+        payheroReference: finalPayheroRef,
+        resultCode: statusResult.resultCode,
+        resultDescription: statusResult.resultDescription,
+        source
+      });
+
+      if (matchedTx?.id) {
+        await safeUpdatePaymentTransaction(
+          supabase,
+          { id: matchedTx.id },
+          {
+            payment_status: 'cancelled',
+            result_code: statusResult.resultCode || '1032',
+            result_description: statusResult.resultDescription || 'Cancelled by customer',
+            raw_status_response: statusResult.rawResponse || null
+          },
+          true
+        );
+      }
+
+      const updatedNotes = {
+        ...parsedNotes,
+        payment_provider: 'payhero',
+        last_payment_error: statusResult.resultDescription || 'Payment prompt cancelled by customer'
+      };
+
+      await safeUpdateOrderColumns(
+        supabase,
+        cleanOrderId,
+        {
+          payment_status: 'cancelled',
+          payment_provider: 'payhero',
+          payment_reference: finalExternalRef || order.payment_reference,
+          payhero_reference: finalPayheroRef || order.payhero_reference,
+          notes: JSON.stringify(updatedNotes),
+          updated_at: new Date().toISOString()
+        },
+        {
+          payment_status: 'cancelled',
+          payment_reference: finalExternalRef || order.payment_reference,
+          notes: JSON.stringify(updatedNotes),
+          updated_at: new Date().toISOString()
+        },
+        { onlyIfNotSuccess: true }
+      );
+
+      return {
+        success: false,
+        status: 'cancelled',
+        orderId: cleanOrderId,
+        payheroReference: finalPayheroRef || undefined,
+        externalReference: finalExternalRef || undefined,
+        message: 'M-Pesa payment prompt was cancelled on your phone. You can safely retry payment whenever ready.',
+        retryable: false
+      };
+    }
+
+    // 10. Handle FAILED state
+    if (statusResult.outcome !== 'successful') {
+      logPaymentEvent('warn', 'PAYHERO_PAYMENT_FAILED', {
+        orderId: cleanOrderId,
+        externalReference: finalExternalRef,
+        payheroReference: finalPayheroRef,
+        gatewayStatus: statusResult.gatewayStatus,
+        resultCode: statusResult.resultCode,
+        resultDescription: statusResult.resultDescription,
+        source
+      });
+
+      if (matchedTx?.id) {
+        await safeUpdatePaymentTransaction(
+          supabase,
+          { id: matchedTx.id },
+          {
+            payment_status: 'failed',
+            result_code: statusResult.resultCode || null,
+            result_description: statusResult.resultDescription || statusResult.message,
+            raw_status_response: statusResult.rawResponse || null
+          },
+          true
+        );
+      }
+
+      const updatedNotes = {
+        ...parsedNotes,
+        payment_provider: 'payhero',
+        last_payment_error: statusResult.resultDescription || statusResult.message
+      };
+
+      await safeUpdateOrderColumns(
+        supabase,
+        cleanOrderId,
+        {
+          payment_status: 'failed',
+          payment_provider: 'payhero',
+          payment_reference: finalExternalRef || order.payment_reference,
+          payhero_reference: finalPayheroRef || order.payhero_reference,
+          notes: JSON.stringify(updatedNotes),
+          updated_at: new Date().toISOString()
+        },
+        {
+          payment_status: 'failed',
+          payment_reference: finalExternalRef || order.payment_reference,
+          notes: JSON.stringify(updatedNotes),
+          updated_at: new Date().toISOString()
+        },
+        { onlyIfNotSuccess: true }
+      );
+
+      try {
+        await sendPaymentFailedEmailForOrder(cleanOrderId, finalExternalRef || finalPayheroRef);
+      } catch (failEmailErr: any) {
+        logPaymentEvent('warn', 'PAYMENT_FAILED_EMAIL_ERROR', {
+          orderId: cleanOrderId,
+          error: failEmailErr?.message
+        });
+      }
 
       return {
         success: false,
         status: 'failed',
         orderId: cleanOrderId,
-        message: `Payment amount/currency mismatch. Expected ${expectedAmountSmallestUnit} KES cents, got ${actualAmountSmallestUnit} ${actualCurrency}.`
+        payheroReference: finalPayheroRef || undefined,
+        externalReference: finalExternalRef || undefined,
+        message: statusResult.resultDescription
+          ? `Payment failed: ${statusResult.resultDescription}`
+          : statusResult.message,
+        retryable: false
       };
     }
 
-    // 10. Atomic conditional status update to 'success' & 'processing'
-    // ONLY the request that transitions payment_status from non-success to success will proceed to stock deduction & notifications
-    const { data: updatedOrder, error: updateErr } = await supabase
-      .from('orders')
-      .update({
+    // 11. PayHero independently returned SUCCESS -> Validate Amount & Receipt Uniqueness
+    const expectedOrderTotalKes = Math.round(Number(order.total || 0) * 100) / 100;
+    const verifiedAmountKes =
+      statusResult.amount !== null
+        ? statusResult.amount
+        : callbackAmount !== undefined && callbackAmount !== null && Number.isFinite(Number(callbackAmount))
+        ? Number(callbackAmount)
+        : null;
+
+    if (
+      verifiedAmountKes !== null &&
+      Math.abs(Number(verifiedAmountKes) - expectedOrderTotalKes) > 0.01
+    ) {
+      logPaymentEvent('error', 'PAYHERO_AMOUNT_MISMATCH', {
+        orderId: cleanOrderId,
+        expectedAmountKes: expectedOrderTotalKes,
+        actualAmountKes: verifiedAmountKes,
+        externalReference: finalExternalRef,
+        payheroReference: finalPayheroRef
+      });
+
+      if (matchedTx?.id) {
+        await safeUpdatePaymentTransaction(
+          supabase,
+          { id: matchedTx.id },
+          {
+            payment_status: 'failed',
+            result_description: `Amount mismatch: expected KES ${expectedOrderTotalKes}, got KES ${verifiedAmountKes}`,
+            raw_status_response: statusResult.rawResponse || null
+          },
+          true
+        );
+      }
+
+      await safeUpdateOrderColumns(
+        supabase,
+        cleanOrderId,
+        {
+          payment_status: 'failed',
+          payment_reference: finalExternalRef || order.payment_reference,
+          updated_at: new Date().toISOString()
+        },
+        {
+          payment_status: 'failed',
+          payment_reference: finalExternalRef || order.payment_reference,
+          updated_at: new Date().toISOString()
+        },
+        { onlyIfNotSuccess: true }
+      );
+
+      return {
+        success: false,
+        status: 'failed',
+        orderId: cleanOrderId,
+        message: `Payment amount mismatch. Expected KSh ${expectedOrderTotalKes}, received KSh ${verifiedAmountKes}.`
+      };
+    }
+
+    // Ensure M-Pesa receipt hasn't already been used for a different order
+    if (finalMpesaReceipt) {
+      try {
+        const { data: existingReceiptTx, error: receiptErr } = await supabase
+          .from('payment_transactions')
+          .select('id, order_id')
+          .eq('mpesa_receipt_number', finalMpesaReceipt)
+          .neq('order_id', cleanOrderId)
+          .maybeSingle();
+
+        if (!receiptErr && existingReceiptTx) {
+          logPaymentEvent('error', 'DUPLICATE_MPESA_RECEIPT_ATTEMPT', {
+            orderId: cleanOrderId,
+            mpesaReceiptNumber: finalMpesaReceipt,
+            existingOrderId: existingReceiptTx.order_id
+          });
+          return {
+            success: false,
+            status: 'failed',
+            orderId: cleanOrderId,
+            message: 'This M-Pesa receipt number has already been applied to another order.'
+          };
+        }
+      } catch {
+        // Ignore if table not yet migrated
+      }
+    }
+
+    const paidTimestamp = statusResult.transactionDate || new Date().toISOString();
+
+    // 12. Atomically transition payment_transactions to 'successful'
+    if (matchedTx?.id) {
+      await safeUpdatePaymentTransaction(
+        supabase,
+        { id: matchedTx.id },
+        {
+          payment_status: 'successful',
+          payhero_reference: finalPayheroRef || matchedTx.payhero_reference || null,
+          checkout_request_id: finalCheckoutReqId || matchedTx.checkout_request_id || null,
+          mpesa_receipt_number: finalMpesaReceipt || null,
+          transaction_date: paidTimestamp,
+          result_code: statusResult.resultCode || '0',
+          result_description: statusResult.resultDescription || 'Success',
+          raw_status_response: statusResult.rawResponse || null
+        },
+        true
+      );
+    }
+
+    // 13. Atomically transition order to payment_status = 'success', status = 'processing'
+    const updatedNotes = {
+      ...parsedNotes,
+      payment_provider: 'payhero',
+      paymentMethod: 'M-Pesa (PayHero)',
+      payment_reference: finalExternalRef || parsedNotes.payment_reference,
+      payhero_reference: finalPayheroRef || parsedNotes.payhero_reference,
+      checkout_request_id: finalCheckoutReqId || parsedNotes.checkout_request_id,
+      mpesa_receipt_number: finalMpesaReceipt || parsedNotes.mpesa_receipt_number,
+      paid_at: paidTimestamp
+    };
+
+    const { data: updatedOrder, error: updateErr } = await safeUpdateOrderColumns(
+      supabase,
+      cleanOrderId,
+      {
         status: 'processing',
         payment_status: 'success',
-        payment_reference: cleanRef,
+        payment_provider: 'payhero',
+        payment_reference: finalExternalRef || order.payment_reference,
+        payhero_reference: finalPayheroRef || order.payhero_reference,
+        checkout_request_id: finalCheckoutReqId || order.checkout_request_id,
+        mpesa_receipt_number: finalMpesaReceipt || order.mpesa_receipt_number,
+        paid_at: paidTimestamp,
+        notes: JSON.stringify(updatedNotes),
         updated_at: new Date().toISOString()
-      })
-      .eq('id', cleanOrderId)
-      .neq('payment_status', 'success')
-      .select()
-      .maybeSingle();
+      },
+      {
+        status: 'processing',
+        payment_status: 'success',
+        payment_reference: finalExternalRef || order.payment_reference,
+        notes: JSON.stringify(updatedNotes),
+        updated_at: new Date().toISOString()
+      },
+      { onlyIfNotSuccess: true, requireSelect: true }
+    );
 
     if (updateErr) {
-      logPaymentEvent('error', 'ORDER_UPDATE_DATABASE_ERROR', { orderId: cleanOrderId, error: updateErr.message });
+      logPaymentEvent('error', 'ORDER_UPDATE_DATABASE_ERROR', {
+        orderId: cleanOrderId,
+        error: updateErr.message
+      });
       return {
         success: false,
-        status: 'pending',
+        status: 'processing',
         orderId: cleanOrderId,
         message: 'Failed to record payment confirmation in database',
         retryable: true
       };
     }
 
-    const { data: items } = await supabase.from('order_items').select('*').eq('order_id', cleanOrderId);
-    const { data: profile } = await supabase.from('profiles').select('*').eq('id', order.user_id).maybeSingle();
+    const { data: items } = await supabase
+      .from('order_items')
+      .select('*')
+      .eq('order_id', cleanOrderId);
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', order.user_id)
+      .maybeSingle();
 
     if (!updatedOrder) {
-      // Another thread (e.g. concurrent webhook or verify) just finished marking it success
-      logPaymentEvent('info', 'ORDER_ALREADY_UPDATED_CONCURRENTLY', { orderId: cleanOrderId, reference: cleanRef });
+      logPaymentEvent('info', 'ORDER_ALREADY_UPDATED_CONCURRENTLY', {
+        orderId: cleanOrderId,
+        externalReference: finalExternalRef,
+        payheroReference: finalPayheroRef
+      });
       return {
         success: true,
         status: 'paid',
@@ -603,6 +997,9 @@ export async function processAuthoritativePaymentVerification({
         order,
         profile,
         items: items || [],
+        mpesaReceiptNumber: finalMpesaReceipt || undefined,
+        payheroReference: finalPayheroRef || undefined,
+        externalReference: finalExternalRef || undefined,
         message: 'Payment verified and recorded',
         isDuplicateOrAlreadyProcessed: true
       };
@@ -610,12 +1007,14 @@ export async function processAuthoritativePaymentVerification({
 
     logPaymentEvent('info', 'PAYMENT_VERIFIED_SUCCESSFULLY', {
       orderId: cleanOrderId,
-      reference: cleanRef,
+      externalReference: finalExternalRef,
+      payheroReference: finalPayheroRef,
+      mpesaReceiptNumber: finalMpesaReceipt,
       amountKsh: order.total,
       source
     });
 
-    // 11. Deduct Stock safely and atomically once on successful payment
+    // 14. Deduct Stock atomically once on confirmed payment
     if (items && items.length > 0) {
       for (const item of items) {
         try {
@@ -647,37 +1046,39 @@ export async function processAuthoritativePaymentVerification({
       }
     }
 
-    // 12. Send Order Confirmation SMS
+    // 15. Send Order Confirmation SMS
     try {
-      let parsedNotes: any = {};
-      try {
-        parsedNotes = typeof updatedOrder.notes === 'string'
-          ? JSON.parse(updatedOrder.notes)
-          : (updatedOrder.notes || {});
-      } catch (e) {}
-
-      if (parsedNotes.sms_status !== 'sent') {
-        const customerName = parsedNotes.contactDetails?.fullName ||
-          parsedNotes.shippingDetails?.recipientName ||
+      const notesAfter = safeParseNotes(updatedOrder.notes);
+      if (notesAfter.sms_status !== 'sent') {
+        const customerName =
+          notesAfter.contactDetails?.fullName ||
+          notesAfter.shippingDetails?.recipientName ||
           profile?.full_name ||
           'Customer';
-        const phone = parsedNotes.contactDetails?.userPhone ||
-          parsedNotes.shippingDetails?.recipientPhone ||
+        const phone =
+          notesAfter.contactDetails?.userPhone ||
+          notesAfter.shippingDetails?.recipientPhone ||
+          order.payment_phone ||
           profile?.phone;
 
         if (phone) {
           await sendOrderSMS(cleanOrderId, phone, customerName, updatedOrder.total);
-          // Mark SMS as dispatched in notes
-          parsedNotes.sms_status = 'sent';
-          await supabase.from('orders').update({ notes: JSON.stringify(parsedNotes) }).eq('id', cleanOrderId);
+          notesAfter.sms_status = 'sent';
+          await supabase
+            .from('orders')
+            .update({ notes: JSON.stringify(notesAfter) })
+            .eq('id', cleanOrderId);
           logPaymentEvent('info', 'SMS_NOTIFICATION_DISPATCHED', { orderId: cleanOrderId, phone });
         }
       }
     } catch (smsError: any) {
-      logPaymentEvent('warn', 'ORDER_SMS_ERROR', { orderId: cleanOrderId, error: smsError.message });
+      logPaymentEvent('warn', 'ORDER_SMS_ERROR', {
+        orderId: cleanOrderId,
+        error: smsError.message
+      });
     }
 
-    // 13. Send Professional Order Confirmation Email via Resend
+    // 16. Send Confirmation Email (buyer + seller notification inside emailService)
     try {
       const emailResult = await sendOrderConfirmationEmailForOrder(cleanOrderId);
       logPaymentEvent('info', 'CONFIRMATION_EMAIL_DISPATCH_RESULT', {
@@ -685,30 +1086,42 @@ export async function processAuthoritativePaymentVerification({
         emailResult: emailResult.success ? 'success' : emailResult.skipped ? 'skipped' : 'failed'
       });
     } catch (emailErr: any) {
-      logPaymentEvent('warn', 'CONFIRMATION_EMAIL_ERROR', { orderId: cleanOrderId, error: emailErr.message });
+      logPaymentEvent('warn', 'CONFIRMATION_EMAIL_ERROR', {
+        orderId: cleanOrderId,
+        error: emailErr.message
+      });
     }
 
-    // 14. In-App Notification to Buyer for Authoritative Order Confirmation
+    // 17. In-App Notification to Buyer
     try {
-      const displayOrder = updatedOrder.order_number || `#ODA-${cleanOrderId.slice(0, 8).toUpperCase()}`;
-      await supabase
-        .from('notifications')
-        .insert([{
+      const displayOrder =
+        updatedOrder.order_number || `#ODA-${cleanOrderId.slice(0, 8).toUpperCase()}`;
+      const receiptNotice = finalMpesaReceipt ? ` (M-Pesa Receipt: ${finalMpesaReceipt})` : '';
+      await supabase.from('notifications').insert([
+        {
           user_id: order.user_id,
           order_id: cleanOrderId,
           title: 'Order Confirmed! 🛒',
-          message: `Payment verified. Your order ${displayOrder} is confirmed and is being prepared.`,
+          message: `Payment verified${receiptNotice}. Your order ${displayOrder} is confirmed and is being prepared.`,
           type: `order_status:confirmed:${cleanOrderId}`,
           is_read: false
-        }]);
-      logPaymentEvent('info', 'ORDER_CONFIRMED_IN_APP_NOTIFICATION_CREATED', { orderId: cleanOrderId, userId: order.user_id });
+        }
+      ]);
+      logPaymentEvent('info', 'ORDER_CONFIRMED_IN_APP_NOTIFICATION_CREATED', {
+        orderId: cleanOrderId,
+        userId: order.user_id
+      });
     } catch (notifErr: any) {
-      logPaymentEvent('warn', 'IN_APP_NOTIFICATION_WARNING', { orderId: cleanOrderId, error: notifErr.message });
+      logPaymentEvent('warn', 'IN_APP_NOTIFICATION_WARNING', {
+        orderId: cleanOrderId,
+        error: notifErr.message
+      });
     }
 
-    // 15. In-App Notification to Admins
+    // 18. In-App Notification to Admins
     try {
-      const displayOrder = updatedOrder.order_number || `#ODA-${cleanOrderId.slice(0, 8).toUpperCase()}`;
+      const displayOrder =
+        updatedOrder.order_number || `#ODA-${cleanOrderId.slice(0, 8).toUpperCase()}`;
       const totalKsh = Math.round(Number(updatedOrder.total || 0)).toLocaleString();
       const { data: adminProfiles } = await supabase
         .from('profiles')
@@ -720,7 +1133,7 @@ export async function processAuthoritativePaymentVerification({
           user_id: p.id,
           order_id: cleanOrderId,
           title: 'New Order Received! 📦',
-          message: `New paid order ${displayOrder} (KSh ${totalKsh}) received. Ready for fulfillment.`,
+          message: `New paid order ${displayOrder} (KSh ${totalKsh}) received via PayHero M-Pesa. Ready for fulfillment.`,
           type: `admin_new_order:${cleanOrderId}`,
           is_read: false
         }));
@@ -728,7 +1141,10 @@ export async function processAuthoritativePaymentVerification({
       }
       logPaymentEvent('info', 'ADMIN_ORDER_NOTIFICATION_CREATED', { orderId: cleanOrderId });
     } catch (adminNotifErr: any) {
-      logPaymentEvent('warn', 'ADMIN_IN_APP_NOTIFICATION_WARNING', { orderId: cleanOrderId, error: adminNotifErr.message });
+      logPaymentEvent('warn', 'ADMIN_IN_APP_NOTIFICATION_WARNING', {
+        orderId: cleanOrderId,
+        error: adminNotifErr.message
+      });
     }
 
     return {
@@ -738,16 +1154,21 @@ export async function processAuthoritativePaymentVerification({
       order: updatedOrder,
       profile,
       items: items || [],
-      message: 'Payment verified and order confirmed successfully'
+      mpesaReceiptNumber: finalMpesaReceipt || undefined,
+      payheroReference: finalPayheroRef || undefined,
+      externalReference: finalExternalRef || undefined,
+      message: 'M-Pesa payment verified and order confirmed successfully'
     };
   })();
 
-  // Track lock
-  inFlightVerificationLocks.set(lockKey, executionPromise);
+  if (lockKey) {
+    inFlightVerificationLocks.set(lockKey, executionPromise);
+  }
   try {
-    const result = await executionPromise;
-    return result;
+    return await executionPromise;
   } finally {
-    inFlightVerificationLocks.delete(lockKey);
+    if (lockKey) {
+      inFlightVerificationLocks.delete(lockKey);
+    }
   }
 }

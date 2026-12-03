@@ -754,7 +754,7 @@ export async function dispatchResendTemplateEmail(params: {
         html: renderedHtml,
         ...(renderedText ? { text: renderedText } : {})
       },
-      idempotencyKey ? { idempotencyKey } : undefined
+      idempotencyKey ? { idempotencyKey: `${idempotencyKey}-html` } : undefined
     );
 
     while (renderedSendRes.error && isUnverifiedDomainOrRestrictedKeyError(renderedSendRes.error)) {
@@ -773,7 +773,7 @@ export async function dispatchResendTemplateEmail(params: {
           html: renderedHtml,
           ...(renderedText ? { text: renderedText } : {})
         },
-        idempotencyKey ? { idempotencyKey: `${idempotencyKey}-fo` } : undefined
+        idempotencyKey ? { idempotencyKey: `${idempotencyKey}-html-fo` } : undefined
       );
     }
 
@@ -950,8 +950,8 @@ export function buildOrderTemplateVariables(
     payment_reference: data.paymentReference || 'N/A',
     paymentReference: data.paymentReference || 'N/A',
     transaction_reference: data.paymentReference || 'N/A',
-    payment_method: data.paymentMethod || 'M-Pesa (Paystack)',
-    paymentMethod: data.paymentMethod || 'M-Pesa (Paystack)',
+    payment_method: data.paymentMethod || 'M-Pesa (PayHero)',
+    paymentMethod: data.paymentMethod || 'M-Pesa (PayHero)',
     payment_status: data.paymentStatus || 'PAID',
     paymentStatus: data.paymentStatus || 'PAID',
     order_status: data.orderStatus || 'processing',
@@ -1376,9 +1376,9 @@ async function loadOrderEmailContext(
     deliveryMethod,
     deliveryAddress,
     recipientName: parsedNotes.shippingDetails?.recipientName || customerName,
-    paymentMethod: parsedNotes.paymentMethod || 'M-Pesa (Paystack)',
+    paymentMethod: parsedNotes.paymentMethod || 'M-Pesa (PayHero)',
     paymentStatus: order.payment_status === 'success' ? 'PAID' : (order.payment_status || 'PENDING').toUpperCase(),
-    paymentReference: order.payment_reference || parsedNotes.paymentReference,
+    paymentReference: order.mpesa_receipt_number || parsedNotes.mpesa_receipt_number || order.payment_reference || parsedNotes.paymentReference,
     orderStatus: order.status || 'processing',
     storeName: 'ODA Market Verified Fulfillment',
     trackingUrl
@@ -1717,7 +1717,7 @@ export function buildOrderConfirmationEmailHtml(data: OrderEmailData): string {
                       Order Confirmed
                     </h2>
                     <p style="margin: 0; color: #15803D; font-size: 14px; font-weight: 600; line-height: 1.5;">
-                      Payment Status: ${paymentStatus || 'PAID'} via ${paymentMethod || 'M-Pesa (Paystack)'}
+                      Payment Status: ${paymentStatus || 'PAID'} via ${paymentMethod || 'M-Pesa (PayHero)'}
                     </p>
                   </td>
                 </tr>
@@ -2774,7 +2774,7 @@ export async function sendPaymentSuccessEmailForOrder(
 
 /**
  * 3. PAYMENT FAILED TEMPLATE EMAIL
- * Dispatches when a Paystack transaction explicitly fails (never marks order paid).
+ * Dispatches when a PayHero M-Pesa transaction explicitly fails (never marks order paid).
  */
 export async function sendPaymentFailedEmailForOrder(
   orderId: string,
@@ -2833,6 +2833,9 @@ export async function sendPaymentFailedEmailForOrder(
     emailData.paymentReference = paymentReference;
   }
 
+  const refSlug = String(paymentReference || 'default')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(-24);
   const { stringVariables, numericVariables } = buildOrderTemplateVariables(emailData);
   const res = await dispatchResendTemplateEmail({
     templateIdOrAlias: templateId,
@@ -2842,7 +2845,7 @@ export async function sendPaymentFailedEmailForOrder(
     numericVariables,
     idempotencyKey: options.forceResend
       ? `oda-payment-failed-${cleanOrderId}-${Date.now()}`
-      : `oda-payment-failed-${cleanOrderId}`
+      : `oda-payment-failed-${cleanOrderId}-${refSlug}`
   });
 
   await recordOrderEmailEvent({
@@ -3869,7 +3872,7 @@ export async function sendOrderConfirmationEmail(orderInfo: any) {
       total: orderInfo.total || 0,
       deliveryMethod: orderInfo.deliveryMethod || 'standard',
       deliveryAddress: orderInfo.deliveryAddress || 'Nairobi, Kenya',
-      paymentMethod: orderInfo.paymentMethod || 'Paystack',
+      paymentMethod: orderInfo.paymentMethod || 'M-Pesa (PayHero)',
       paymentStatus: 'PAID',
       paymentReference: orderInfo.transactionReference,
       orderStatus: 'processing',

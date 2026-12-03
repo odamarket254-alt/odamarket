@@ -8,7 +8,6 @@ import {
   sendRegistrationEmail,
   ensureWelcomeSeriesAutomation
 } from '../emailService.js';
-import { handlePaystackWebhook } from '../routes/paystackWebhook.js';
 import crypto from 'crypto';
 
 async function runTests() {
@@ -48,7 +47,7 @@ async function runTests() {
     total: 1150,
     deliveryMethod: 'express',
     deliveryAddress: 'Kilimani, Ring Road, Apt 4B, Nairobi',
-    paymentMethod: 'Paystack M-Pesa',
+    paymentMethod: 'PayHero M-Pesa',
     paymentStatus: 'PAID',
     paymentReference: 'ord_test_ref_998877',
     orderStatus: 'processing',

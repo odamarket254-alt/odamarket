@@ -13,6 +13,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { CookieConsent } from "./components/ui/CookieConsent";
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { LanguageProvider } from './context/LanguageContext';
+import { Analytics } from "@vercel/analytics/react";
 
 const queryClient = new QueryClient();
 
@@ -301,6 +302,7 @@ export default function App() {
       </ErrorBoundary>
       <Toaster position="top-center" richColors />
       <CookieConsent />
+      <Analytics />
     </BrowserRouter>
     </LanguageProvider>
     </QueryClientProvider>

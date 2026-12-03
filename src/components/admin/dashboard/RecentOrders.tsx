@@ -30,7 +30,7 @@ export default function RecentOrders() {
   }, [queryClient]);
 
   const getStatusColor = (status: string, paymentStatus?: string) => {
-    if (paymentStatus === 'failed' || paymentStatus === 'abandoned') return 'bg-red-100 text-red-700';
+    if (paymentStatus === 'failed' || paymentStatus === 'abandoned' || paymentStatus === 'cancelled') return 'bg-red-100 text-red-700';
     switch(status) {
       case 'delivered': return 'bg-[#E8DCC9] text-[#C65A28]';
       case 'processing': return 'bg-blue-100 text-blue-700';
@@ -43,7 +43,9 @@ export default function RecentOrders() {
 
   const getDisplayStatus = (order: any) => {
     if (order.payment_status === 'failed') return 'Payment Failed';
+    if (order.payment_status === 'cancelled') return 'Payment Cancelled';
     if (order.payment_status === 'abandoned') return 'Payment Abandoned';
+    if (order.payment_status === 'processing') return 'Awaiting M-Pesa';
     if (order.status === 'pending') return 'Payment Pending';
     return order.status ? order.status.replace(/_/g, ' ') : 'Unknown';
   };

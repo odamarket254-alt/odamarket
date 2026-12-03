@@ -195,7 +195,7 @@ export default function OrdersPage() {
   const filteredOrders = orders.filter(o => o.id.toLowerCase().includes(search.toLowerCase()));
 
   const getStatusColor = (status: string, paymentStatus?: string) => {
-    if (paymentStatus === 'failed' || paymentStatus === 'abandoned') return 'bg-red-100 text-red-700';
+    if (paymentStatus === 'failed' || paymentStatus === 'abandoned' || paymentStatus === 'cancelled') return 'bg-red-100 text-red-700';
     switch (status?.toLowerCase()) {
       case 'delivered': return 'bg-green-100 text-green-700';
       case 'shipped': return 'bg-blue-100 text-blue-700';
@@ -208,7 +208,9 @@ export default function OrdersPage() {
   const getDisplayStatus = (order: any) => {
     if (order.status === 'cancelled') return 'Cancelled';
     if (order.payment_status === 'failed') return 'Payment Failed';
+    if (order.payment_status === 'cancelled') return 'Payment Cancelled';
     if (order.payment_status === 'abandoned') return 'Payment Abandoned';
+    if (order.payment_status === 'processing') return 'Awaiting M-Pesa Confirmation';
     if (order.payment_status !== 'success') return 'Payment Pending';
     return order.status ? order.status.replace(/_/g, ' ') : 'Processing';
   };

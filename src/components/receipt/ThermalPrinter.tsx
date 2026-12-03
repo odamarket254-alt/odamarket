@@ -118,12 +118,12 @@ export const ThermalPrinter: React.FC<ThermalPrinterProps> = ({
         ========================================================================
       */}
       <div
-        className={`no-print w-full max-w-[380px] bg-[#1E1916] border border-[#382F2A] rounded-t-2xl shadow-xl relative z-20 overflow-hidden transition-all duration-300 ${
+        className={`no-print w-full max-w-[380px] bg-white border border-[#E8DCC9] rounded-t-2xl shadow-lg relative z-20 overflow-hidden transition-all duration-300 ${
           phase === 'printing' ? 'animate-printer-hum' : ''
         }`}
       >
-        {/* Top Metallic / Ventilation Trim Bar */}
-        <div className="h-1.5 w-full bg-gradient-to-r from-[#2A231E] via-[#4A3D34] to-[#2A231E] border-b border-[#382F2A]" />
+        {/* Top Brand Orange Accent Trim Bar */}
+        <div className="h-1.5 w-full bg-gradient-to-r from-[#C65A28] via-[#E0703C] to-[#C65A28]" />
 
         <div className="px-4 py-2.5">
           {/* Printer Header: Model Badge, Status Text & Indicator LED */}
@@ -133,7 +133,7 @@ export const ThermalPrinter: React.FC<ThermalPrinterProps> = ({
               <span className="w-2.5 h-2.5 rounded-sm bg-[#C65A28] flex items-center justify-center text-[7px] font-black text-white">
                 O
               </span>
-              <span className="font-bold tracking-wider text-[#F6EFE8] text-[10.5px]">
+              <span className="font-bold tracking-wider text-[#3A2418] text-[10.5px]">
                 ODAMARKET TILL POS-01
               </span>
             </div>
@@ -143,13 +143,13 @@ export const ThermalPrinter: React.FC<ThermalPrinterProps> = ({
               <span
                 className={`w-2 h-2 rounded-full transition-all duration-300 ${
                   phase === 'completed'
-                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                    ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]'
                     : phase === 'printing'
-                    ? 'bg-[#C65A28] animate-pulse shadow-[0_0_8px_rgba(198,90,40,0.8)]'
-                    : 'bg-amber-400 animate-pulse shadow-[0_0_6px_rgba(251,191,36,0.8)]'
+                    ? 'bg-[#C65A28] animate-pulse shadow-[0_0_6px_rgba(198,90,40,0.6)]'
+                    : 'bg-amber-500 animate-pulse shadow-[0_0_6px_rgba(245,158,11,0.5)]'
                 }`}
               />
-              <span className="text-[#F6EFE8]/90 font-mono uppercase">
+              <span className="text-[#3A2418] font-mono uppercase font-semibold">
                 {phase === 'start' && 'Generating your receipt...'}
                 {phase === 'printing' && 'Printing receipt...'}
                 {phase === 'completed' && 'Receipt ready'}
@@ -158,21 +158,21 @@ export const ThermalPrinter: React.FC<ThermalPrinterProps> = ({
           </div>
 
           {/* Tactile Control Elements: Side Ribs, Status & Buttons */}
-          <div className="flex items-center justify-between pb-1 text-[9px] font-mono text-neutral-400">
+          <div className="flex items-center justify-between pb-1 text-[9px] font-mono text-[#8B857D]">
             {/* Ventilation Grooves */}
             <div className="flex gap-1" aria-hidden="true">
-              <div className="w-4 h-1 bg-[#2C241E] rounded-full" />
-              <div className="w-4 h-1 bg-[#2C241E] rounded-full" />
-              <div className="w-4 h-1 bg-[#2C241E] rounded-full" />
+              <div className="w-4 h-1 bg-[#E8DCC9] rounded-full" />
+              <div className="w-4 h-1 bg-[#E8DCC9] rounded-full" />
+              <div className="w-4 h-1 bg-[#E8DCC9] rounded-full" />
             </div>
 
             {/* Power & Feed Buttons */}
             <div className="flex items-center gap-2">
-              <span className="flex items-center gap-1 text-[#F6EFE8]/70">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500/80 inline-block" />
+              <span className="flex items-center gap-1 text-[#6B7280]">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
                 POWER
               </span>
-              <span className="px-1.5 py-0.5 bg-[#2B231D] border border-[#3E3229] rounded text-[8px] text-[#F6EFE8]/80 font-bold uppercase tracking-tight">
+              <span className="px-1.5 py-0.5 bg-[#FAF5EC] border border-[#E8DCC9] rounded text-[8px] text-[#C65A28] font-bold uppercase tracking-tight">
                 FEED
               </span>
             </div>
@@ -180,21 +180,21 @@ export const ThermalPrinter: React.FC<ThermalPrinterProps> = ({
 
           {/* Recessed Printer Slot Mouth where paper physically emerges */}
           <div className="relative mt-1">
-            <div className="h-2.5 bg-black rounded-sm border border-[#3D332A] shadow-inner w-full relative overflow-hidden flex items-center justify-center">
+            <div className="h-2.5 bg-[#EDE2D3] rounded-sm border border-[#DFCBB5] shadow-inner w-full relative overflow-hidden flex items-center justify-center">
               {/* Metallic Roller Glint during active paper feed */}
               {phase === 'printing' && (
-                <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[#C65A28]/40 to-transparent animate-roller-spin w-full h-full" />
+                <div className="absolute inset-0 bg-gradient-to-r from-transparent via-[#C65A28]/35 to-transparent animate-roller-spin w-full h-full" />
               )}
               {/* Cutter slice flash at completion */}
               {phase === 'completed' && (
-                <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/80 to-transparent animate-cutter-slice w-full h-full" />
+                <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/90 to-transparent animate-cutter-slice w-full h-full" />
               )}
               {/* Internal roller line */}
-              <div className="w-full h-0.5 bg-neutral-800/80 mx-2 rounded-full" />
+              <div className="w-full h-0.5 bg-[#C65A28]/30 mx-2 rounded-full" />
             </div>
 
-            {/* Cutter Blade Metallic Edge Guide */}
-            <div className="h-0.5 w-full bg-gradient-to-r from-[#3D332A] via-[#635447] to-[#3D332A]" />
+            {/* Cutter Blade Accent Edge Guide */}
+            <div className="h-0.5 w-full bg-gradient-to-r from-[#E8DCC9] via-[#C65A28]/50 to-[#E8DCC9]" />
           </div>
         </div>
       </div>
@@ -253,7 +253,7 @@ export const ThermalPrinter: React.FC<ThermalPrinterProps> = ({
             <button
               onClick={onDownloadPdf}
               disabled={isDownloadingPdf}
-              className="h-9 px-3 bg-neutral-900 text-white hover:bg-neutral-800 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors shadow-xs disabled:opacity-70 cursor-pointer"
+              className="h-9 px-3 bg-[#C65A28] text-white hover:bg-[#A8491E] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-xs disabled:opacity-70 cursor-pointer"
               title="Download official PDF receipt"
             >
               {isDownloadingPdf ? (
@@ -267,20 +267,20 @@ export const ThermalPrinter: React.FC<ThermalPrinterProps> = ({
             {/* Print Receipt */}
             <button
               onClick={onPrintReceipt}
-              className="h-9 px-3 bg-white border border-neutral-300 text-neutral-800 hover:bg-neutral-50 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+              className="h-9 px-3 bg-white border border-[#E8DCC9] text-[#3A2418] hover:bg-[#FAF5EC] rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
               title="Print thermal receipt on standard or POS printer"
             >
-              <Printer className="w-3.5 h-3.5 text-neutral-600" />
+              <Printer className="w-3.5 h-3.5 text-[#C65A28]" />
               <span>Print Receipt</span>
             </button>
 
             {/* View Order */}
             <button
               onClick={onViewOrder}
-              className="h-9 px-3 bg-white border border-neutral-300 text-neutral-800 hover:bg-neutral-50 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+              className="h-9 px-3 bg-white border border-[#E8DCC9] text-[#3A2418] hover:bg-[#FAF5EC] rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
               title="View live order fulfillment status"
             >
-              <PackageCheck className="w-3.5 h-3.5 text-neutral-600" />
+              <PackageCheck className="w-3.5 h-3.5 text-[#C65A28]" />
               <span>View Order</span>
             </button>
 

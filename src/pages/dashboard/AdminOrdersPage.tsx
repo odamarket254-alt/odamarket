@@ -595,9 +595,9 @@ export default function AdminOrdersPage() {
           if (paymentFilter === 'paid') {
             matchesPayment = o.payment_status === 'success';
           } else if (paymentFilter === 'pending') {
-            matchesPayment = !o.payment_status || o.payment_status === 'pending';
+            matchesPayment = !o.payment_status || o.payment_status === 'pending' || o.payment_status === 'processing';
           } else if (paymentFilter === 'failed') {
-            matchesPayment = o.payment_status === 'failed' || o.payment_status === 'abandoned';
+            matchesPayment = o.payment_status === 'failed' || o.payment_status === 'abandoned' || o.payment_status === 'cancelled';
           }
         }
 
@@ -1156,7 +1156,7 @@ export default function AdminOrdersPage() {
                                   "inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border shadow-2xs",
                                   isPaid
                                     ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                    : order.payment_status === 'failed' || order.payment_status === 'abandoned'
+                                    : order.payment_status === 'failed' || order.payment_status === 'abandoned' || order.payment_status === 'cancelled'
                                     ? "bg-rose-50 text-rose-700 border-rose-200"
                                     : "bg-amber-50 text-amber-700 border-amber-200"
                                 )}
@@ -1164,7 +1164,11 @@ export default function AdminOrdersPage() {
                                 <span
                                   className={cn(
                                     "w-1.5 h-1.5 rounded-full",
-                                    isPaid ? "bg-emerald-600" : "bg-amber-500"
+                                    isPaid
+                                      ? "bg-emerald-600"
+                                      : order.payment_status === 'failed' || order.payment_status === 'abandoned' || order.payment_status === 'cancelled'
+                                      ? "bg-rose-600"
+                                      : "bg-amber-500"
                                   )}
                                 />
                                 {isPaid ? 'PAID' : (order.payment_status || 'PENDING')}

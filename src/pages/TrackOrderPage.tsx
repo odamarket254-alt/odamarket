@@ -77,7 +77,13 @@ export default function TrackOrderPage() {
       }
       
       if (data.payment_status === 'failed') {
-        setError("This order's payment failed. Please place a new order.");
+        setError("This order's payment failed. You can retry payment from My Orders or place a new order.");
+        setIsLoading(false);
+        return;
+      }
+
+      if (data.payment_status === 'cancelled') {
+        setError("This order's M-Pesa payment prompt was cancelled. You can complete payment from My Orders.");
         setIsLoading(false);
         return;
       }

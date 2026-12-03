@@ -7,16 +7,18 @@ import imageRoutes from "../routes/imageRoutes.js";
 import webhookRoutes from "../routes/webhookRoutes.js";
 import debugRoutes from "./debugRoutes.js";
 import notificationRoutes from "../routes/notificationRoutes.js";
-import { handlePaystackWebhook } from "../routes/paystackWebhook.js";
+import { handlePayHeroCallback } from "../routes/payheroCallback.js";
 import rateLimit from "express-rate-limit";
 
 const app = express();
 app.set("trust proxy", 1);
 
-// Mount Paystack webhook with raw parser before general express.json
-app.post("/api/webhook/paystack", express.raw({ type: '*/*' }), handlePaystackWebhook);
-
 app.use(express.json({ limit: "50mb" }));
+
+// Mount PayHero callback routes before rate limiter
+app.post("/api/payhero/callback", handlePayHeroCallback);
+app.post("/api/webhooks/payhero", handlePayHeroCallback);
+app.post("/api/checkout/payhero-callback", handlePayHeroCallback);
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,

@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useParams, useSearchParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import { 
   Search, MoreVertical, Eye, Download, RefreshCw,
@@ -148,6 +149,12 @@ export default function AdminOrdersPage() {
     return () => window.removeEventListener('click', handleOutsideClick);
   }, []);
 
+  const { orderId: routeOrderId } = useParams<{ orderId?: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const deepLinkOrderId = routeOrderId || searchParams.get('orderId') || null;
+  const handledDeepLinkRef = useRef<string | null>(null);
+
   useEffect(() => {
     fetchOrders();
 
@@ -168,6 +175,50 @@ export default function AdminOrdersPage() {
       supabase.removeChannel(subscription);
     };
   }, []);
+
+  useEffect(() => {
+    if (!deepLinkOrderId) {
+      handledDeepLinkRef.current = null;
+      return;
+    }
+    if (loading || handledDeepLinkRef.current === deepLinkOrderId) {
+      return;
+    }
+
+    const matchedOrder = orders.find(
+      (o) => o.id === deepLinkOrderId || o.order_number === deepLinkOrderId
+    );
+    if (matchedOrder) {
+      handledDeepLinkRef.current = deepLinkOrderId;
+      void handleViewOrder(matchedOrder);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data: singleOrder } = await supabase
+          .from('orders')
+          .select(`
+            *,
+            customer:profiles(id, first_name, last_name, email, phone_number)
+          `)
+          .eq('id', deepLinkOrderId)
+          .maybeSingle();
+
+        if (!cancelled && singleOrder) {
+          handledDeepLinkRef.current = deepLinkOrderId;
+          await handleViewOrder(singleOrder);
+        }
+      } catch {
+        // Ignore invalid or inaccessible deep-link IDs
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [deepLinkOrderId, orders, loading]);
 
   const fetchOrders = async (showLoading = true) => {
     if (showLoading) setLoading(true);
@@ -1235,7 +1286,16 @@ export default function AdminOrdersPage() {
       {/* Order Details Modal (Crisp Orange & White Theme) */}
       <OrderDetailsModal
         isOpen={!!selectedOrder}
-        onClose={() => setSelectedOrder(null)}
+        onClose={() => {
+          setSelectedOrder(null);
+          if (routeOrderId) {
+            navigate('/admin/dashboard/orders', { replace: true });
+          } else if (searchParams.has('orderId')) {
+            const nextParams = new URLSearchParams(searchParams);
+            nextParams.delete('orderId');
+            setSearchParams(nextParams, { replace: true });
+          }
+        }}
         order={selectedOrder}
         orderItems={orderItems}
         loadingItems={loadingItems}

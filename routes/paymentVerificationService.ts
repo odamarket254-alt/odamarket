@@ -2,8 +2,10 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { sendOrderSMS } from '../src/lib/sms.js';
 import {
   sendOrderConfirmationEmailForOrder,
-  sendPaymentFailedEmailForOrder
+  sendPaymentFailedEmailForOrder,
+  sendAdminNewOrderEmailForOrder
 } from '../emailService.js';
+import { createAdminInAppNotification } from './notificationRoutes.js';
 import {
   queryPayHeroTransactionStatus,
   insertPaymentAuditLog,
@@ -36,6 +38,35 @@ export function logPaymentEvent(
 
 // In-flight mutex per order ID / reference to prevent race conditions between concurrent verify & callback calls
 const inFlightVerificationLocks = new Map<string, Promise<VerificationResult>>();
+
+/**
+ * Triggers the automatic administrator paid-order email notification asynchronously
+ * strictly after payment has been verified in Supabase. Failures are logged and
+ * never fail payment verification or alter the confirmed order.
+ */
+export function triggerAdminPaidOrderNotificationNonBlocking(
+  orderId: string,
+  supabaseClient: SupabaseClient,
+  userId?: string,
+  dispatchFn: typeof sendAdminNewOrderEmailForOrder = sendAdminNewOrderEmailForOrder
+): Promise<void> {
+  return dispatchFn(orderId, { supabaseClient })
+    .then((result) => {
+      logPaymentEvent('info', 'ADMIN_PAID_ORDER_EMAIL_RESULT', {
+        orderId,
+        userId,
+        emailResult: result.success ? (result.alreadySent ? 'already_sent' : 'success') : result.skipped ? 'skipped' : 'failed',
+        ...(result.error ? { error: result.error } : {})
+      });
+    })
+    .catch((err: any) => {
+      logPaymentEvent('warn', 'ADMIN_PAID_ORDER_EMAIL_ERROR', {
+        orderId,
+        userId,
+        error: err?.message || 'Unexpected admin notification error'
+      });
+    });
+}
 
 export interface VerificationResult {
   success: boolean;
@@ -382,6 +413,10 @@ export async function processAuthoritativePaymentVerification({
           orderId: cleanOrderId,
           error: e?.message
         });
+      }
+
+      if (parsedNotes?.email_events?.admin_new_order?.status !== 'sent') {
+        void triggerAdminPaidOrderNotificationNonBlocking(cleanOrderId, supabase, order.user_id);
       }
 
       const { data: items } = await supabase
@@ -1054,18 +1089,45 @@ export async function processAuthoritativePaymentVerification({
       source
     });
 
+    // 14a. Immediate In-App Notification to Admins (Order Received from User)
+    try {
+      const notesForAdmin = safeParseNotes(updatedOrder.notes);
+      const customerName =
+        notesForAdmin.contactDetails?.fullName ||
+        notesForAdmin.shippingDetails?.recipientName ||
+        profile?.full_name ||
+        [profile?.first_name, profile?.last_name].filter(Boolean).join(' ').trim() ||
+        'Customer';
+      const displayOrder =
+        updatedOrder.order_number || `#ODA-${cleanOrderId.slice(0, 8).toUpperCase()}`;
+      const totalKsh = Math.round(Number(updatedOrder.total || 0)).toLocaleString();
+      await createAdminInAppNotification(supabase, {
+        orderId: cleanOrderId,
+        title: 'New Order Received! 📦',
+        message: `Order ${displayOrder} (KSh ${totalKsh}) received from ${customerName}.`,
+        type: `admin_new_order:${cleanOrderId}`
+      });
+      logPaymentEvent('info', 'ADMIN_ORDER_NOTIFICATION_CREATED', { orderId: cleanOrderId });
+    } catch (adminNotifErr: any) {
+      logPaymentEvent('warn', 'ADMIN_IN_APP_NOTIFICATION_WARNING', {
+        orderId: cleanOrderId,
+        error: adminNotifErr.message
+      });
+    }
+
     // 14. Deduct Stock atomically once on confirmed payment
     if (items && items.length > 0) {
       for (const item of items) {
         try {
           const { data: product } = await supabase
             .from('products')
-            .select('id, stock')
+            .select('id, name, stock')
             .eq('id', item.product_id)
             .single();
 
           if (product) {
-            const newStock = Math.max(0, (product.stock || 0) - (item.quantity || 1));
+            const prevStock = Number(product.stock || 0);
+            const newStock = Math.max(0, prevStock - (item.quantity || 1));
             await supabase
               .from('products')
               .update({ stock: newStock })
@@ -1118,7 +1180,7 @@ export async function processAuthoritativePaymentVerification({
       });
     }
 
-    // 16. Send Confirmation Email (buyer + seller notification inside emailService)
+    // 16. Send Confirmation Email (buyer + seller notification inside emailService) & Paid-Only Admin Email Alert
     try {
       const emailResult = await sendOrderConfirmationEmailForOrder(cleanOrderId);
       logPaymentEvent('info', 'CONFIRMATION_EMAIL_DISPATCH_RESULT', {
@@ -1131,6 +1193,8 @@ export async function processAuthoritativePaymentVerification({
         error: emailErr.message
       });
     }
+
+    void triggerAdminPaidOrderNotificationNonBlocking(cleanOrderId, supabase, order.user_id);
 
     // 17. In-App Notification to Buyer
     try {
@@ -1155,35 +1219,6 @@ export async function processAuthoritativePaymentVerification({
       logPaymentEvent('warn', 'IN_APP_NOTIFICATION_WARNING', {
         orderId: cleanOrderId,
         error: notifErr.message
-      });
-    }
-
-    // 18. In-App Notification to Admins
-    try {
-      const displayOrder =
-        updatedOrder.order_number || `#ODA-${cleanOrderId.slice(0, 8).toUpperCase()}`;
-      const totalKsh = Math.round(Number(updatedOrder.total || 0)).toLocaleString();
-      const { data: adminProfiles } = await supabase
-        .from('profiles')
-        .select('id')
-        .in('role', ['admin', 'super_admin']);
-
-      if (adminProfiles && adminProfiles.length > 0) {
-        const adminNotifs = adminProfiles.map((p: any) => ({
-          user_id: p.id,
-          order_id: cleanOrderId,
-          title: 'New Order Received! 📦',
-          message: `New paid order ${displayOrder} (KSh ${totalKsh}) received via PayHero M-Pesa. Ready for fulfillment.`,
-          type: `admin_new_order:${cleanOrderId}`,
-          is_read: false
-        }));
-        await supabase.from('notifications').insert(adminNotifs);
-      }
-      logPaymentEvent('info', 'ADMIN_ORDER_NOTIFICATION_CREATED', { orderId: cleanOrderId });
-    } catch (adminNotifErr: any) {
-      logPaymentEvent('warn', 'ADMIN_IN_APP_NOTIFICATION_WARNING', {
-        orderId: cleanOrderId,
-        error: adminNotifErr.message
       });
     }
 

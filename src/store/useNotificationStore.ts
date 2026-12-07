@@ -24,7 +24,7 @@ interface NotificationStoreState {
 
   fetchNotifications: (userId: string) => Promise<void>;
   markAsRead: (id: string) => Promise<void>;
-  markAllAsRead: (userId: string) => Promise<void>;
+  markAllAsRead: (userId: string, ids?: string[]) => Promise<void>;
   deleteNotification: (id: string) => Promise<void>;
   addNotification: (notification: AppNotification, showToast?: boolean) => void;
   setupRealtimeSubscription: (userId: string) => () => void;
@@ -115,20 +115,32 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
     }
   },
 
-  markAllAsRead: async (userId: string) => {
+  markAllAsRead: async (userId: string, ids?: string[]) => {
     if (!userId) return;
     const { notifications } = get();
+    const idSet = ids && ids.length > 0 ? new Set(ids) : null;
+
+    if (ids && ids.length === 0) return;
 
     // Optimistic local update
-    const updated = notifications.map((n) => ({ ...n, is_read: true }));
-    set({ notifications: updated, unreadCount: 0 });
+    const updated = notifications.map((n) =>
+      !idSet || idSet.has(n.id) ? { ...n, is_read: true } : n
+    );
+    const unreadCount = updated.filter((n) => !n.is_read).length;
+    set({ notifications: updated, unreadCount });
 
     try {
-      const { error } = await supabase
+      let query = supabase
         .from('notifications')
         .update({ is_read: true })
         .eq('user_id', userId)
         .eq('is_read', false);
+
+      if (idSet) {
+        query = query.in('id', Array.from(idSet));
+      }
+
+      const { error } = await query;
 
       if (error) {
         notifyAppError(error, {
@@ -136,7 +148,7 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
           fallbackMessage: 'Unable to update notifications right now.',
         });
       } else {
-        notify.success('All notifications marked as read');
+        notify.success('All order notifications marked as read');
       }
     } catch (err) {
       notifyAppError(err, {
@@ -164,7 +176,13 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
 
   addNotification: (notification: AppNotification, showToast = true) => {
     const { notifications } = get();
-    if (notifications.some((n) => n.id === notification.id)) {
+    if (
+      notifications.some(
+        (n) =>
+          n.id === notification.id ||
+          (Boolean(notification.type) && n.type === notification.type && n.user_id === notification.user_id)
+      )
+    ) {
       return;
     }
 
@@ -193,8 +211,11 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
     // Generate unique channel names to avoid collisions
     const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
     const subChannelId = `user-notif-${userId}-${uniqueSuffix}`;
-    const broadcastChannelId = `user-notifications-${userId}-${uniqueSuffix}`;
+    const broadcastChannelId = `user-notifications:${userId}`;
     const ordersChannelId = `orders-watcher-${userId}-${uniqueSuffix}`;
+
+    let hasSubscribedOnce = false;
+    let needsResyncOnReconnect = false;
 
     // 1. Listen for Supabase Postgres changes on notifications table
     const postgresChannel = supabase
@@ -254,7 +275,40 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
           }
         }
       )
-      .subscribe();
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${userId}`
+        },
+        (payload: any) => {
+          const deletedId = payload?.old?.id;
+          if (deletedId) {
+            set((state) => {
+              const updatedList = state.notifications.filter((item) => item.id !== deletedId);
+              return {
+                notifications: updatedList,
+                unreadCount: updatedList.filter((n) => !n.is_read).length
+              };
+            });
+          }
+        }
+      )
+      .subscribe((status: string) => {
+        if (status === 'SUBSCRIBED') {
+          if (hasSubscribedOnce && needsResyncOnReconnect) {
+            needsResyncOnReconnect = false;
+            void get().fetchNotifications(userId);
+          }
+          hasSubscribedOnce = true;
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          if (hasSubscribedOnce) {
+            needsResyncOnReconnect = true;
+          }
+        }
+      });
 
     // 2. Realtime Broadcast Channel for direct pushes
     const broadcastChannel = supabase
@@ -279,7 +333,7 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
       })
       .subscribe();
 
-    // 3. Fallback listener on orders table updates for this customer
+    // 3. Fallback listener on orders table updates for this user
     const orderChangesChannel = supabase
       .channel(ordersChannelId)
       .on(
@@ -299,8 +353,21 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
       )
       .subscribe();
 
+    // 4. Resync state when returning to an idle browser tab
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void get().fetchNotifications(userId);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
     // Return cleanup function to unsubscribe cleanly
     return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       supabase.removeChannel(postgresChannel);
       supabase.removeChannel(broadcastChannel);
       supabase.removeChannel(orderChangesChannel);

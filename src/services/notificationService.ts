@@ -324,3 +324,12 @@ export async function createCustomerNotification({
     return { success: false, error: err };
   }
 }
+
+export function isAdminOrderReceivedNotification(notif: { type?: string | null }): boolean {
+  const rawType = String(notif.type || '').toLowerCase();
+  return (
+    rawType.startsWith('admin_new_order:') ||
+    rawType === 'admin_order' ||
+    rawType === 'new_order'
+  );
+}

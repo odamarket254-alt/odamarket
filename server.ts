@@ -13,7 +13,7 @@ import checkoutRoutes from "./routes/checkoutRoutes.js";
 import imageRoutes from "./routes/imageRoutes.js";
 import webhookRoutes from "./routes/webhookRoutes.js";
 import debugRoutes from "./api/debugRoutes.js";
-import notificationRoutes from "./routes/notificationRoutes.js";
+import notificationRoutes, { startAdminOrderRealtimeWatcher } from "./routes/notificationRoutes.js";
 import rateLimit from "express-rate-limit";
 import { apiErrorMiddleware, sendSafeApiError } from "./routes/apiErrorHandler.js";
 import { CUSTOMER_MESSAGES } from "./src/lib/errorMapper.js";
@@ -304,6 +304,7 @@ async function startServer() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
+    startAdminOrderRealtimeWatcher();
   });
 }
 

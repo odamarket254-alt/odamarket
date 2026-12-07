@@ -208,11 +208,7 @@ export const DynamicHomepage = () => {
           }
         };
 
-        return (
-          <React.Fragment key={section.id}>
-            {renderContent()}
-          </React.Fragment>
-        );
+        return renderContent();
       })}
     </div>
   );

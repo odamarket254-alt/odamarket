@@ -321,6 +321,7 @@ export default function App() {
                 <Route path="wholesale" element={<AdminWholesaleProductsPage />} />
                 <Route path="wholesale/:id" element={<AdminWholesaleProductFormPage />} />
                 <Route path="orders" element={<AdminOrdersPage />} />
+                <Route path="orders/:orderId" element={<AdminOrdersPage />} />
                 <Route path="discounts" element={<AdminDiscountsPage />} />
                                 <Route path="categories" element={<AdminCategoriesPage />} />
                 <Route path="support" element={<AdminSupportPage />} />

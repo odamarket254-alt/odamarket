@@ -127,7 +127,8 @@ export type ResendEmailEventType =
   | 'order_cancelled'
   | 'welcome'
   | 'email_verification'
-  | 'seller_new_order';
+  | 'seller_new_order'
+  | 'admin_new_order';
 
 export const RESEND_TEMPLATE_ENV_KEYS: Record<ResendEmailEventType, string> = {
   order_confirmation: 'RESEND_ORDER_CONFIRMATION_TEMPLATE_ID',
@@ -140,7 +141,8 @@ export const RESEND_TEMPLATE_ENV_KEYS: Record<ResendEmailEventType, string> = {
   order_cancelled: 'RESEND_ORDER_CANCELLED_TEMPLATE_ID',
   welcome: 'RESEND_WELCOME_TEMPLATE_ID',
   email_verification: 'RESEND_EMAIL_VERIFICATION_TEMPLATE_ID',
-  seller_new_order: 'RESEND_SELLER_NEW_ORDER_TEMPLATE_ID'
+  seller_new_order: 'RESEND_SELLER_NEW_ORDER_TEMPLATE_ID',
+  admin_new_order: 'RESEND_ADMIN_NEW_ORDER_TEMPLATE_ID'
 };
 
 export interface OrderEmailItem {
@@ -457,6 +459,15 @@ export async function resolveResendTemplateId(eventType: ResendEmailEventType): 
           a.includes('seller_new_order') ||
           a.includes('new-seller-order') ||
           (n.includes('seller') && n.includes('order'))
+        );
+      },
+      admin_new_order: (t) => {
+        const a = (t.alias || '').toLowerCase();
+        const n = (t.name || '').toLowerCase();
+        return (
+          a.includes('admin-new-order') ||
+          a.includes('admin_new_order') ||
+          (n.includes('admin') && n.includes('order'))
         );
       }
     };
@@ -952,11 +963,11 @@ export function buildOrderTemplateVariables(
     transaction_reference: data.paymentReference || 'N/A',
     payment_method: data.paymentMethod || 'M-Pesa (PayHero)',
     paymentMethod: data.paymentMethod || 'M-Pesa (PayHero)',
-    payment_status: data.paymentStatus || 'PAID',
-    paymentStatus: data.paymentStatus || 'PAID',
-    order_status: data.orderStatus || 'processing',
-    orderStatus: data.orderStatus || 'processing',
-    status: data.orderStatus || 'processing',
+    payment_status: data.paymentStatus || 'PENDING',
+    paymentStatus: data.paymentStatus || 'PENDING',
+    order_status: data.orderStatus || 'pending',
+    orderStatus: data.orderStatus || 'pending',
+    status: data.orderStatus || 'pending',
     delivery_method: deliveryMethodLabel,
     deliveryMethod: deliveryMethodLabel,
     delivery_address: data.deliveryAddress || 'Nairobi, Kenya',
@@ -1062,11 +1073,10 @@ async function checkEmailEventAlreadySent(
   }
 
   // 3. Check structured email_events map inside orders.notes
-  const eventKey = eventType === 'seller_new_order' && normRecipient
-    ? `${eventType}:${normRecipient}`
-    : eventType;
+  const isRecipientScoped = (eventType === 'seller_new_order' || eventType === 'admin_new_order') && Boolean(normRecipient);
+  const eventKey = isRecipientScoped ? `${eventType}:${normRecipient}` : eventType;
 
-  const recordedEvent = parsedNotes.email_events?.[eventKey];
+  const recordedEvent = parsedNotes.email_events?.[eventKey] || (eventType === 'admin_new_order' ? parsedNotes.email_events?.[eventType] : undefined);
   if (recordedEvent && recordedEvent.status === 'sent') {
     return {
       alreadySent: true,
@@ -1115,11 +1125,25 @@ async function recordOrderEmailEvent(params: {
     // Ignore if table does not exist yet
   }
 
-  // 2. Update orders.notes and (if order_confirmation) dedicated columns
+  // 2. Re-read latest orders.notes so concurrent updates (e.g. PayHero STK push) are never overwritten
+  let latestRawNotes = order.notes;
+  try {
+    const { data: freshOrder } = await supabase
+      .from('orders')
+      .select('notes')
+      .eq('id', order.id)
+      .maybeSingle();
+    if (freshOrder && freshOrder.notes !== undefined) {
+      latestRawNotes = freshOrder.notes;
+    }
+  } catch {
+    // Fallback to order.notes snapshot
+  }
+
   let parsedNotes: any = {};
-  if (order.notes) {
+  if (latestRawNotes) {
     try {
-      parsedNotes = typeof order.notes === 'string' ? JSON.parse(order.notes) : { ...order.notes };
+      parsedNotes = typeof latestRawNotes === 'string' ? JSON.parse(latestRawNotes) : { ...latestRawNotes };
     } catch {
       parsedNotes = {};
     }
@@ -1129,11 +1153,10 @@ async function recordOrderEmailEvent(params: {
     parsedNotes.email_events = {};
   }
 
-  const eventKey = eventType === 'seller_new_order' && normRecipient
-    ? `${eventType}:${normRecipient}`
-    : eventType;
+  const isRecipientScoped = (eventType === 'seller_new_order' || eventType === 'admin_new_order') && Boolean(normRecipient);
+  const eventKey = isRecipientScoped ? `${eventType}:${normRecipient}` : eventType;
 
-  parsedNotes.email_events[eventKey] = {
+  const eventRecord = {
     status,
     sent_at: nowIso,
     resend_id: resendId || null,
@@ -1141,6 +1164,11 @@ async function recordOrderEmailEvent(params: {
     recipient: normRecipient,
     ...(errorMessage ? { error: errorMessage } : {})
   };
+
+  parsedNotes.email_events[eventKey] = eventRecord;
+  if (eventType === 'admin_new_order' && isRecipientScoped) {
+    parsedNotes.email_events[eventType] = eventRecord;
+  }
 
   if (eventType === 'order_confirmation') {
     if (status === 'sent') {
@@ -1255,24 +1283,34 @@ async function loadOrderEmailContext(
   }
 
   if (parsedNotes.contactDetails) {
-    if (!buyerEmail && parsedNotes.contactDetails.userEmail && isValidCustomerEmail(parsedNotes.contactDetails.userEmail)) {
+    if (parsedNotes.contactDetails.userEmail && isValidCustomerEmail(parsedNotes.contactDetails.userEmail)) {
       buyerEmail = parsedNotes.contactDetails.userEmail.trim();
     }
-    if (customerName === 'Customer' && parsedNotes.contactDetails.fullName) {
-      customerName = parsedNotes.contactDetails.fullName.trim();
+    if (parsedNotes.contactDetails.fullName && String(parsedNotes.contactDetails.fullName).trim()) {
+      customerName = String(parsedNotes.contactDetails.fullName).trim();
     }
-    if (!customerPhone && parsedNotes.contactDetails.userPhone) {
-      customerPhone = parsedNotes.contactDetails.userPhone;
+    if (parsedNotes.contactDetails.userPhone && String(parsedNotes.contactDetails.userPhone).trim()) {
+      customerPhone = String(parsedNotes.contactDetails.userPhone).trim();
     }
   }
 
   if (parsedNotes.shippingDetails) {
     if (customerName === 'Customer' && parsedNotes.shippingDetails.recipientName) {
-      customerName = parsedNotes.shippingDetails.recipientName.trim();
+      customerName = String(parsedNotes.shippingDetails.recipientName).trim();
     }
     if (!customerPhone && parsedNotes.shippingDetails.recipientPhone) {
-      customerPhone = parsedNotes.shippingDetails.recipientPhone;
+      customerPhone = String(parsedNotes.shippingDetails.recipientPhone).trim();
     }
+  }
+
+  if (!buyerEmail && order.customer_email && isValidCustomerEmail(order.customer_email)) {
+    buyerEmail = String(order.customer_email).trim();
+  }
+  if (customerName === 'Customer' && order.customer_name && String(order.customer_name).trim()) {
+    customerName = String(order.customer_name).trim();
+  }
+  if (!customerPhone && (order.payment_phone || order.customer_phone)) {
+    customerPhone = String(order.payment_phone || order.customer_phone).trim();
   }
 
   const { data: rawItems } = await supabase
@@ -1300,7 +1338,7 @@ async function loadOrderEmailContext(
 
   if (parsedNotes.shippingDetails) {
     const parts = [
-      parsedNotes.shippingDetails.fullAddress,
+      parsedNotes.shippingDetails.deliveryAddress || parsedNotes.shippingDetails.fullAddress,
       parsedNotes.shippingDetails.location
     ]
       .map((s) => (s || '').trim())
@@ -1311,6 +1349,18 @@ async function loadOrderEmailContext(
         parts.length === 2 && parts[0].toLowerCase().includes(parts[1].toLowerCase())
           ? parts[0]
           : parts.join(' — ');
+    }
+  }
+
+  if (!deliveryAddress && (order.delivery_address || order.delivery_location)) {
+    const colParts = [order.delivery_address, order.delivery_location]
+      .map((s) => (s || '').trim())
+      .filter(Boolean);
+    if (colParts.length > 0) {
+      deliveryAddress =
+        colParts.length === 2 && colParts[0].toLowerCase().includes(colParts[1].toLowerCase())
+          ? colParts[0]
+          : colParts.join(' — ');
     }
   }
 
@@ -1350,16 +1400,21 @@ async function loadOrderEmailContext(
     deliveryMethod = parsedNotes.deliveryMethod;
   }
 
-  const appUrl = (process.env.APP_URL || process.env.VITE_APP_URL || 'https://odamarket.co.ke').replace(/\/$/, '');
+  const appUrl = (process.env.PUBLIC_SITE_URL || process.env.APP_URL || process.env.VITE_APP_URL || 'https://odamarket.co.ke').replace(/\/$/, '');
   const trackingUrl = `${appUrl}/track-order?id=${orderId}`;
   const orderNumber = order.order_number || parsedNotes.orderNumber || `ODA-${orderId.substring(0, 8).toUpperCase()}`;
-  const orderDate = new Date(order.created_at || Date.now()).toLocaleDateString('en-US', {
+  const orderDate = new Date(order.created_at || Date.now()).toLocaleString('en-US', {
+    timeZone: 'Africa/Nairobi',
     year: 'numeric',
     month: 'long',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit'
-  });
+  }) + ' EAT';
+
+  const actualPaymentStatus = formatActualPaymentStatus(order.payment_status).label;
+  const resolvedSubtotal = Number(order.subtotal);
+  const resolvedTotal = Number(order.total) || 0;
 
   const emailData: OrderEmailData = {
     customerName,
@@ -1369,17 +1424,17 @@ async function loadOrderEmailContext(
     orderId,
     orderDate,
     items,
-    subtotal: Number(order.subtotal) || Number(order.total) - deliveryFee,
+    subtotal: Number.isFinite(resolvedSubtotal) && resolvedSubtotal > 0 ? resolvedSubtotal : Math.max(0, resolvedTotal - deliveryFee),
     deliveryFee,
     discountAmount: Number(order.discount_amount) || 0,
-    total: Number(order.total) || 0,
+    total: resolvedTotal,
     deliveryMethod,
     deliveryAddress,
     recipientName: parsedNotes.shippingDetails?.recipientName || customerName,
-    paymentMethod: parsedNotes.paymentMethod || 'M-Pesa (PayHero)',
-    paymentStatus: order.payment_status === 'success' ? 'PAID' : (order.payment_status || 'PENDING').toUpperCase(),
+    paymentMethod: order.payment_method || parsedNotes.paymentMethod || 'M-Pesa (PayHero)',
+    paymentStatus: actualPaymentStatus,
     paymentReference: order.mpesa_receipt_number || parsedNotes.mpesa_receipt_number || order.payment_reference || parsedNotes.paymentReference,
-    orderStatus: order.status || 'processing',
+    orderStatus: order.status || 'pending',
     storeName: 'ODA Market Verified Fulfillment',
     trackingUrl
   };
@@ -4966,3 +5021,696 @@ export async function sendPendingOrderPaymentReminder(params: {
   }
 }
 
+/**
+ * 11. AUTOMATIC ADMIN PAID ORDER EMAIL NOTIFICATIONS
+ * Dispatches an admin alert via the existing Resend integration strictly when an order is verified as PAID.
+ */
+
+export interface AdminPaymentStatusDisplay {
+  label: string;
+  raw: string;
+  isPaid: boolean;
+  bgColor: string;
+  textColor: string;
+  borderColor: string;
+}
+
+/**
+ * Maps the actual database payment status into an accurate admin-facing display label & badge style.
+ * Strictly never classifies pending, processing, failed, cancelled, or abandoned payments as PAID.
+ */
+export function formatActualPaymentStatus(rawPaymentStatus?: string | null): AdminPaymentStatusDisplay {
+  const norm = String(rawPaymentStatus || 'pending').trim().toLowerCase();
+  if (['success', 'paid', 'completed', 'settled'].includes(norm)) {
+    return {
+      label: 'PAID',
+      raw: norm,
+      isPaid: true,
+      bgColor: '#F0FDF4',
+      textColor: '#166534',
+      borderColor: '#BBF7D0'
+    };
+  }
+  if (norm === 'processing') {
+    return {
+      label: 'PROCESSING',
+      raw: norm,
+      isPaid: false,
+      bgColor: '#FFFBEB',
+      textColor: '#B45309',
+      borderColor: '#FDE68A'
+    };
+  }
+  if (norm === 'failed') {
+    return {
+      label: 'FAILED',
+      raw: norm,
+      isPaid: false,
+      bgColor: '#FEF2F2',
+      textColor: '#B91C1C',
+      borderColor: '#FECACA'
+    };
+  }
+  if (norm === 'cancelled' || norm === 'canceled') {
+    return {
+      label: 'CANCELLED',
+      raw: norm,
+      isPaid: false,
+      bgColor: '#FEF2F2',
+      textColor: '#B91C1C',
+      borderColor: '#FECACA'
+    };
+  }
+  if (norm === 'abandoned') {
+    return {
+      label: 'ABANDONED',
+      raw: norm,
+      isPaid: false,
+      bgColor: '#FEF2F2',
+      textColor: '#B91C1C',
+      borderColor: '#FECACA'
+    };
+  }
+  if (norm === 'refunded') {
+    return {
+      label: 'REFUNDED',
+      raw: norm,
+      isPaid: false,
+      bgColor: '#F3F4F6',
+      textColor: '#374151',
+      borderColor: '#D1D5DB'
+    };
+  }
+  return {
+    label: 'PENDING',
+    raw: norm || 'pending',
+    isPaid: false,
+    bgColor: '#FFF7ED',
+    textColor: '#C2410C',
+    borderColor: '#FED7AA'
+  };
+}
+
+/**
+ * Parses configured administrator notification email address(es) from ADMIN_ORDER_NOTIFICATION_EMAIL.
+ * Rejects placeholders and invalid formats; never returns hardcoded personal emails.
+ */
+export function parseAdminNotificationRecipients(rawEnv?: string | null): string[] {
+  const source = rawEnv !== undefined ? rawEnv : process.env.ADMIN_ORDER_NOTIFICATION_EMAIL;
+  if (!source || typeof source !== 'string') return [];
+
+  const cleaned = source.trim().replace(/^["']|["']$/g, '');
+  if (!cleaned || cleaned.startsWith('YOUR_')) return [];
+
+  const parts = cleaned
+    .split(/[;,]+/)
+    .map((p) => p.trim().replace(/^["']|["']$/g, '').toLowerCase())
+    .filter(Boolean);
+
+  const unique: string[] = [];
+  for (const candidate of parts) {
+    if (isValidCustomerEmail(candidate) && !unique.includes(candidate)) {
+      unique.push(candidate);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Resolves the verified ODA Market sender address with display name strictly set to "Team ODA Market".
+ */
+export function resolveTeamOdaFromEmail(envFrom?: string | null): string {
+  const candidate = resolveValidFromEmail(
+    envFrom !== undefined ? envFrom : process.env.RESEND_FROM_EMAIL,
+    'Team ODA Market <team@odamarket.co.ke>'
+  );
+  const angleMatch = candidate.match(/<([^<>]+)>$/);
+  const emailAddress = angleMatch ? angleMatch[1].trim() : candidate.trim();
+  if (!isValidFromEmailFormat(emailAddress)) {
+    return 'Team ODA Market <team@odamarket.co.ke>';
+  }
+  return `Team ODA Market <${emailAddress}>`;
+}
+
+/**
+ * Builds the branded ODA Market HTML & plain-text email sent to administrators on new order creation.
+ */
+export function buildAdminNewOrderEmailHtml(
+  data: OrderEmailData,
+  adminOrderUrl: string
+): { subject: string; html: string; text: string } {
+  const cleanOrderNum = String(data.orderNumber || data.orderId || '').replace(/^#+/, '') || 'NEW';
+  const displayOrderNum = `#${cleanOrderNum}`;
+  const subject = `🛒 New Order Received – ODA Market (${displayOrderNum})`;
+
+  const publicSiteUrl = (
+    process.env.PUBLIC_SITE_URL ||
+    process.env.APP_URL ||
+    process.env.VITE_APP_URL ||
+    'https://odamarket.co.ke'
+  ).replace(/\/$/, '');
+
+  const safeSiteUrl = /^https?:\/\//i.test(publicSiteUrl) ? escapeHtml(publicSiteUrl) : 'https://odamarket.co.ke';
+  const safeLogoUrl = /^https?:\/\//i.test(publicSiteUrl)
+    ? escapeHtml(`${publicSiteUrl}/images/oda-logo.png.jpeg`)
+    : 'https://odamarket.co.ke/images/oda-logo.png.jpeg';
+  const safeAdminOrderUrl = /^https?:\/\//i.test(adminOrderUrl)
+    ? escapeHtml(adminOrderUrl)
+    : `${safeSiteUrl}/admin/dashboard/orders`;
+
+  const safeOrderNumber = escapeHtml(displayOrderNum);
+  const safeCustomerName = escapeHtml(data.customerName || 'Guest Customer');
+  const safeCustomerPhone = escapeHtml(data.customerPhone || 'Not provided');
+  const safeCustomerEmail = escapeHtml(data.customerEmail || 'Not provided');
+  const safeDeliveryAddress = escapeHtml(data.deliveryAddress || 'Nairobi, Kenya');
+  const safeOrderDate = escapeHtml(data.orderDate || new Date().toLocaleString('en-US', { timeZone: 'Africa/Nairobi' }));
+  const safePaymentMethod = escapeHtml(data.paymentMethod || 'M-Pesa (PayHero)');
+  const safePaymentRef = data.paymentReference ? escapeHtml(data.paymentReference) : '';
+
+  const deliveryMethodLabel =
+    data.deliveryMethod === 'express'
+      ? 'Express Delivery (Same Day)'
+      : data.deliveryMethod === 'pickup'
+      ? 'Store Pickup'
+      : 'Standard Delivery';
+  const safeDeliveryMethod = escapeHtml(deliveryMethodLabel);
+
+  const statusInfo = formatActualPaymentStatus(data.paymentStatus);
+  const safePaymentStatus = escapeHtml(statusInfo.label);
+
+  const safeSubtotal = escapeHtml(formatCurrency(data.subtotal));
+  const safeDeliveryFee = data.deliveryFee > 0 ? escapeHtml(formatCurrency(data.deliveryFee)) : 'Free';
+  const hasDiscount = Number(data.discountAmount || 0) > 0;
+  const safeDiscount = hasDiscount ? escapeHtml(formatCurrency(data.discountAmount || 0)) : '';
+  const safeTotal = escapeHtml(formatCurrency(data.total));
+
+  const items = data.items || [];
+  const totalQuantity = items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+
+  const itemsHtmlRows =
+    items.length > 0
+      ? items
+          .map((item) => {
+            const qty = Number(item.quantity) || 1;
+            const unitPrice = escapeHtml(formatCurrency(item.unitPrice));
+            const lineTotal = escapeHtml(formatCurrency(item.lineTotal));
+            return `
+              <tr>
+                <td style="padding: 12px 10px; border-bottom: 1px solid #F0E6D8; font-size: 13px; color: #3A2418; font-weight: 600;">
+                  ${escapeHtml(item.name || 'Product')}
+                </td>
+                <td align="center" style="padding: 12px 8px; border-bottom: 1px solid #F0E6D8; font-size: 13px; color: #3A2418; font-weight: 700;">
+                  ${qty}
+                </td>
+                <td align="right" style="padding: 12px 8px; border-bottom: 1px solid #F0E6D8; font-size: 13px; color: #5F5A54; white-space: nowrap;">
+                  ${unitPrice}
+                </td>
+                <td align="right" style="padding: 12px 10px; border-bottom: 1px solid #F0E6D8; font-size: 13px; color: #3A2418; font-weight: 700; white-space: nowrap;">
+                  ${lineTotal}
+                </td>
+              </tr>`;
+          })
+          .join('')
+      : `
+        <tr>
+          <td colspan="4" style="padding: 14px 10px; font-size: 13px; color: #5F5A54; text-align: center;">
+            Order items recorded in Supabase. View full breakdown in the admin dashboard.
+          </td>
+        </tr>`;
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <title>${escapeHtml(subject)}</title>
+  <style type="text/css">
+    body, table, td, a { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+    table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+    img { -ms-interpolation-mode: bicubic; border: 0; outline: none; text-decoration: none; }
+    body { margin: 0 !important; padding: 0 !important; width: 100% !important; background-color: #FAF5EC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+    @media screen and (max-width: 600px) {
+      .email-container { width: 100% !important; }
+      .fluid-pad { padding-left: 16px !important; padding-right: 16px !important; }
+    }
+  </style>
+</head>
+<body style="margin: 0; padding: 0; background-color: #FAF5EC; -webkit-font-smoothing: antialiased;">
+  <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #FAF5EC; table-layout: fixed;">
+    <tr>
+      <td align="center" style="padding: 28px 12px 40px 12px;">
+        <table border="0" cellpadding="0" cellspacing="0" width="100%" class="email-container" style="max-width: 640px; background-color: #FFFFFF; border-radius: 16px; overflow: hidden; border: 1px solid #E8DCC9; box-shadow: 0 10px 30px rgba(58, 36, 24, 0.08);">
+          <tr>
+            <td style="height: 6px; background: linear-gradient(90deg, #C65A28 0%, #D96A27 55%, #F49C64 100%); background-color: #C65A28;"></td>
+          </tr>
+
+          <!-- ODA Market Logo & Header -->
+          <tr>
+            <td align="center" style="padding: 28px 24px 16px 24px; text-align: center;">
+              <a href="${safeSiteUrl}" target="_blank" style="text-decoration: none;">
+                <img src="${safeLogoUrl}" alt="ODA Market Logo" width="148" style="display: block; margin: 0 auto 10px auto; max-width: 148px; height: auto; border: 0;" />
+              </a>
+              <p style="margin: 0; color: #C65A28; font-size: 11px; font-weight: 800; letter-spacing: 1.6px; text-transform: uppercase;">
+                Admin Order Notification
+              </p>
+            </td>
+          </tr>
+
+          <!-- New Order Received Heading Banner -->
+          <tr>
+            <td class="fluid-pad" style="padding: 0 28px 20px 28px;">
+              <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background: linear-gradient(135deg, #FFF7ED 0%, #FAF5EC 100%); background-color: #FFF7ED; border: 1px solid #FDBA74; border-radius: 14px; padding: 20px 18px; text-align: center;">
+                <tr>
+                  <td align="center">
+                    <span style="display: inline-block; padding: 4px 12px; border-radius: 999px; background-color: #C65A28; color: #FFFFFF; font-size: 11px; font-weight: 800; letter-spacing: 0.8px; text-transform: uppercase; margin-bottom: 8px;">
+                      Order ${safeOrderNumber}
+                    </span>
+                    <h1 style="margin: 6px 0 6px 0; color: #3A2418; font-size: 24px; font-weight: 800; line-height: 1.25;">
+                      New Order Received
+                    </h1>
+                    <p style="margin: 0; color: #5F5A54; font-size: 13px; line-height: 1.5;">
+                      Placed on <strong style="color: #3A2418;">${safeOrderDate}</strong>
+                    </p>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Order & Payment Overview + Customer & Delivery Info -->
+          <tr>
+            <td class="fluid-pad" style="padding: 0 28px 20px 28px;">
+              <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #FFFDF8; border: 1px solid #E8DCC9; border-radius: 12px; padding: 18px 20px;">
+                <tr>
+                  <td colspan="2" style="padding-bottom: 10px; border-bottom: 1px solid #E8DCC9;">
+                    <h2 style="margin: 0; font-size: 13px; font-weight: 800; color: #C65A28; text-transform: uppercase; letter-spacing: 0.8px;">
+                      Customer &amp; Order Details
+                    </h2>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 8px 0 5px 0; font-size: 13px; color: #8B857D; width: 42%;">Order Number:</td>
+                  <td align="right" style="padding: 8px 0 5px 0; font-size: 13px; font-weight: 800; color: #C65A28; font-family: monospace;">${safeOrderNumber}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 5px 0; font-size: 13px; color: #8B857D;">Order Date &amp; Time:</td>
+                  <td align="right" style="padding: 5px 0; font-size: 13px; font-weight: 600; color: #3A2418;">${safeOrderDate}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 5px 0; font-size: 13px; color: #8B857D;">Customer Full Name:</td>
+                  <td align="right" style="padding: 5px 0; font-size: 13px; font-weight: 700; color: #3A2418;">${safeCustomerName}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 5px 0; font-size: 13px; color: #8B857D;">Phone Number:</td>
+                  <td align="right" style="padding: 5px 0; font-size: 13px; font-weight: 600; color: #3A2418;">${safeCustomerPhone}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 5px 0; font-size: 13px; color: #8B857D;">Email Address:</td>
+                  <td align="right" style="padding: 5px 0; font-size: 13px; font-weight: 600; color: #3A2418;">${safeCustomerEmail}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 5px 0; font-size: 13px; color: #8B857D; vertical-align: top;">Delivery Method:</td>
+                  <td align="right" style="padding: 5px 0; font-size: 13px; font-weight: 600; color: #3A2418;">${safeDeliveryMethod}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 5px 0; font-size: 13px; color: #8B857D; vertical-align: top;">Delivery Address:</td>
+                  <td align="right" style="padding: 5px 0; font-size: 13px; font-weight: 600; color: #3A2418; line-height: 1.45;">${safeDeliveryAddress}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 8px 0 5px 0; font-size: 13px; color: #8B857D; border-top: 1px solid #F0E6D8;">Payment Method:</td>
+                  <td align="right" style="padding: 8px 0 5px 0; font-size: 13px; font-weight: 700; color: #3A2418; border-top: 1px solid #F0E6D8;">${safePaymentMethod}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 6px 0 2px 0; font-size: 13px; color: #8B857D;">Payment Status:</td>
+                  <td align="right" style="padding: 6px 0 2px 0;">
+                    <span style="display: inline-block; padding: 3px 10px; border-radius: 6px; background-color: ${statusInfo.bgColor}; color: ${statusInfo.textColor}; border: 1px solid ${statusInfo.borderColor}; font-size: 11px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase;">
+                      ${safePaymentStatus}
+                    </span>
+                  </td>
+                </tr>
+                ${safePaymentRef ? `
+                <tr>
+                  <td style="padding: 5px 0 0 0; font-size: 12px; color: #8B857D;">Payment Reference:</td>
+                  <td align="right" style="padding: 5px 0 0 0; font-size: 12px; font-family: monospace; color: #5F5A54;">${safePaymentRef}</td>
+                </tr>` : ''}
+              </table>
+            </td>
+          </tr>
+
+          <!-- Ordered Products Table -->
+          <tr>
+            <td class="fluid-pad" style="padding: 0 28px 20px 28px;">
+              <h2 style="margin: 0 0 10px 0; font-size: 14px; font-weight: 800; color: #3A2418; text-transform: uppercase; letter-spacing: 0.6px;">
+                Ordered Products (${totalQuantity} ${totalQuantity === 1 ? 'Item' : 'Items'})
+              </h2>
+              <table border="0" cellpadding="0" cellspacing="0" width="100%" style="border: 1px solid #E8DCC9; border-radius: 12px; overflow: hidden; border-collapse: separate;">
+                <thead>
+                  <tr style="background-color: #FAF5EC;">
+                    <th align="left" style="padding: 10px; font-size: 11px; font-weight: 800; color: #5F5A54; text-transform: uppercase; letter-spacing: 0.6px; border-bottom: 1px solid #E8DCC9;">Product</th>
+                    <th align="center" style="padding: 10px 8px; font-size: 11px; font-weight: 800; color: #5F5A54; text-transform: uppercase; letter-spacing: 0.6px; border-bottom: 1px solid #E8DCC9;">Qty</th>
+                    <th align="right" style="padding: 10px 8px; font-size: 11px; font-weight: 800; color: #5F5A54; text-transform: uppercase; letter-spacing: 0.6px; border-bottom: 1px solid #E8DCC9;">Unit Price</th>
+                    <th align="right" style="padding: 10px; font-size: 11px; font-weight: 800; color: #5F5A54; text-transform: uppercase; letter-spacing: 0.6px; border-bottom: 1px solid #E8DCC9;">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${itemsHtmlRows}
+                </tbody>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Financial Summary -->
+          <tr>
+            <td class="fluid-pad" style="padding: 0 28px 26px 28px;">
+              <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #FAF5EC; border: 1px solid #E8DCC9; border-radius: 12px; padding: 16px 20px;">
+                <tr>
+                  <td style="padding: 4px 0; font-size: 13px; color: #5F5A54;">Subtotal:</td>
+                  <td align="right" style="padding: 4px 0; font-size: 13px; font-weight: 700; color: #3A2418;">${safeSubtotal}</td>
+                </tr>
+                <tr>
+                  <td style="padding: 4px 0; font-size: 13px; color: #5F5A54;">Delivery Charges (${safeDeliveryMethod}):</td>
+                  <td align="right" style="padding: 4px 0; font-size: 13px; font-weight: 700; color: #3A2418;">${safeDeliveryFee}</td>
+                </tr>
+                ${hasDiscount ? `
+                <tr>
+                  <td style="padding: 4px 0; font-size: 13px; color: #15803D;">Discount:</td>
+                  <td align="right" style="padding: 4px 0; font-size: 13px; font-weight: 700; color: #15803D;">-${safeDiscount}</td>
+                </tr>` : ''}
+                <tr>
+                  <td style="padding: 10px 0 0 0; font-size: 16px; font-weight: 800; color: #C65A28; border-top: 1px solid #E8DCC9;">Total Order Amount:</td>
+                  <td align="right" style="padding: 10px 0 0 0; font-size: 18px; font-weight: 800; color: #C65A28; border-top: 1px solid #E8DCC9;">${safeTotal}</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Primary Admin CTA Button -->
+          <tr>
+            <td align="center" class="fluid-pad" style="padding: 0 28px 32px 28px; text-align: center;">
+              <a href="${safeAdminOrderUrl}" target="_blank" style="display: inline-block; padding: 16px 34px; font-size: 14px; font-weight: 800; letter-spacing: 0.6px; color: #FFFFFF; text-decoration: none; border-radius: 12px; background-color: #C65A28; box-shadow: 0 6px 16px rgba(198, 90, 40, 0.25); text-transform: uppercase;">
+                VIEW ORDER IN ADMIN DASHBOARD
+              </a>
+              <p style="margin: 12px 0 0 0; font-size: 12px; color: #8B857D; line-height: 1.5;">
+                Direct link: <a href="${safeAdminOrderUrl}" target="_blank" style="color: #C65A28; word-break: break-all;">${safeAdminOrderUrl}</a>
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color: #FAF5EC; padding: 20px 24px; text-align: center; border-top: 1px solid #E8DCC9;">
+              <p style="margin: 0 0 4px 0; color: #3A2418; font-size: 12px; font-weight: 700;">
+                Team ODA Market &bull; Automated Order Operations Alert
+              </p>
+              <p style="margin: 0; color: #8B857D; font-size: 11px;">
+                &copy; ${new Date().getFullYear()} ODA Market. Support: <a href="mailto:info@odamarket.co.ke" style="color: #C65A28; text-decoration: none;">info@odamarket.co.ke</a>
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const itemLines =
+    items.length > 0
+      ? items.map(
+          (i) => `- ${i.name} | Qty: ${i.quantity} x ${formatCurrency(i.unitPrice)} = ${formatCurrency(i.lineTotal)}`
+        )
+      : ['- Order items available in Admin Dashboard'];
+
+  const text = [
+    `ODA MARKET - NEW ORDER RECEIVED (${displayOrderNum})`,
+    `============================================================`,
+    `Order Number: ${displayOrderNum}`,
+    `Order Date & Time: ${data.orderDate}`,
+    ``,
+    `CUSTOMER DETAILS`,
+    `------------------------------------------------------------`,
+    `Full Name: ${data.customerName || 'Guest Customer'}`,
+    `Phone Number: ${data.customerPhone || 'Not provided'}`,
+    `Email Address: ${data.customerEmail || 'Not provided'}`,
+    `Delivery Method: ${deliveryMethodLabel}`,
+    `Delivery Address: ${data.deliveryAddress || 'Nairobi, Kenya'}`,
+    ``,
+    `ORDERED PRODUCTS`,
+    `------------------------------------------------------------`,
+    ...itemLines,
+    ``,
+    `ORDER SUMMARY`,
+    `------------------------------------------------------------`,
+    `Subtotal: ${formatCurrency(data.subtotal)}`,
+    `Delivery Charges: ${data.deliveryFee > 0 ? formatCurrency(data.deliveryFee) : 'Free'}`,
+    ...(hasDiscount ? [`Discount: -${formatCurrency(data.discountAmount || 0)}`] : []),
+    `Total Order Amount: ${formatCurrency(data.total)}`,
+    `Payment Method: ${data.paymentMethod || 'M-Pesa (PayHero)'}`,
+    `Payment Status: ${statusInfo.label}`,
+    ...(data.paymentReference ? [`Payment Reference: ${data.paymentReference}`] : []),
+    ``,
+    `VIEW ORDER IN ADMIN DASHBOARD:`,
+    adminOrderUrl,
+    ``,
+    `Team ODA Market`
+  ].join('\n');
+
+  return { subject, html, text };
+}
+
+/**
+ * Sends an automatic administrator notification email strictly for PAID orders.
+ * Guarantees:
+ * - Strict payment verification guard (never sends for pending, processing, failed, cancelled, or abandoned orders)
+ * - Idempotency per order & recipient (prevents duplicate emails on retries/refreshes)
+ * - Fault tolerance (Resend/email errors are logged and recorded, never throw or cancel orders)
+ */
+export async function sendAdminNewOrderEmailForOrder(
+  orderId: string,
+  options: {
+    forceResend?: boolean;
+    supabaseClient?: SupabaseClient;
+    adminEmailsOverride?: string[];
+    sendEmailFn?: (emailParams: {
+      from: string;
+      to: string;
+      replyTo?: string;
+      subject: string;
+      html: string;
+      text?: string;
+      idempotencyKey?: string;
+    }) => Promise<{ success: boolean; resendId?: string; error?: string }>;
+  } = {}
+): Promise<SendOrderEmailResult> {
+  const cleanOrderId = String(orderId || '').trim();
+  if (!cleanOrderId) {
+    return { success: false, skipped: true, reason: 'Missing orderId' };
+  }
+
+  const lockKey = `admin_new_order:${cleanOrderId}`;
+  if (!options.forceResend && !options.sendEmailFn && inFlightDispatches.has(lockKey)) {
+    return inFlightDispatches.get(lockKey)!;
+  }
+
+  const task = (async (): Promise<SendOrderEmailResult> => {
+    const supabase = options.supabaseClient || getSupabaseAdmin();
+    if (!supabase) {
+      console.error('[ADMIN ORDER EMAIL] Supabase admin client unavailable; skipping admin alert.');
+      return { success: false, skipped: true, error: 'Database configuration unavailable' };
+    }
+
+    try {
+      // 1. Load saved order + customer + items from Supabase (never fires for failed/unsaved orders)
+      const ctx = await loadOrderEmailContext(supabase, cleanOrderId);
+      if (ctx.error || !ctx.order || !ctx.emailData) {
+        console.warn(`[ADMIN ORDER EMAIL] Order ${cleanOrderId} not found in Supabase; skipping notification.`);
+        return { success: false, skipped: true, reason: ctx.error || `Order ${cleanOrderId} not found` };
+      }
+
+      const { order, emailData } = ctx;
+
+      // 1b. Strict Payment Guard: ONLY send admin email notifications for verified PAID orders
+      const paymentStatusInfo = formatActualPaymentStatus(order.payment_status);
+      if (!paymentStatusInfo.isPaid) {
+        console.log(
+          `[ADMIN ORDER EMAIL] Skipped: Order ${emailData.orderNumber} is not paid (payment_status: ${order.payment_status || 'pending'}, status: ${order.status || 'pending'}).`
+        );
+        return {
+          success: false,
+          skipped: true,
+          orderId: cleanOrderId,
+          reason: `Order is not paid (payment_status: ${order.payment_status || 'pending'})`
+        };
+      }
+
+      // 2. Resolve configured administrator email(s) from ADMIN_ORDER_NOTIFICATION_EMAIL
+      const recipients =
+        options.adminEmailsOverride && options.adminEmailsOverride.length > 0
+          ? parseAdminNotificationRecipients(options.adminEmailsOverride.join(','))
+          : parseAdminNotificationRecipients();
+
+      if (recipients.length === 0) {
+        console.warn(
+          `[ADMIN ORDER EMAIL] ADMIN_ORDER_NOTIFICATION_EMAIL is not configured or has no valid email. Skipping notification for ${emailData.orderNumber}.`
+        );
+        await recordOrderEmailEvent({
+          supabase,
+          order,
+          eventType: 'admin_new_order',
+          recipientEmail: 'unconfigured',
+          status: 'skipped',
+          errorMessage: 'ADMIN_ORDER_NOTIFICATION_EMAIL is not configured'
+        });
+        return {
+          success: false,
+          skipped: true,
+          orderId: cleanOrderId,
+          reason: 'ADMIN_ORDER_NOTIFICATION_EMAIL is not configured'
+        };
+      }
+
+      // 3. Build admin dashboard deep-link & branded email content
+      const publicSiteUrl = (
+        process.env.PUBLIC_SITE_URL ||
+        process.env.APP_URL ||
+        process.env.VITE_APP_URL ||
+        'https://odamarket.co.ke'
+      ).replace(/\/$/, '');
+      const adminOrderUrl = `${publicSiteUrl}/admin/dashboard/orders/${encodeURIComponent(cleanOrderId)}`;
+      const { subject, html, text } = buildAdminNewOrderEmailHtml(emailData, adminOrderUrl);
+      const fromSender = resolveTeamOdaFromEmail(process.env.RESEND_FROM_EMAIL);
+
+      const dispatchFn = options.sendEmailFn || sendResendHtmlEmailWithFailover;
+
+      if (!options.sendEmailFn && !getResendClient()) {
+        const missingKeyErr = 'RESEND_API_KEY is not configured on server';
+        console.warn(`[ADMIN ORDER EMAIL] ${missingKeyErr} (order ${emailData.orderNumber}).`);
+        for (const recipient of recipients) {
+          await recordOrderEmailEvent({
+            supabase,
+            order,
+            eventType: 'admin_new_order',
+            recipientEmail: recipient,
+            status: 'failed',
+            errorMessage: missingKeyErr
+          });
+        }
+        return {
+          success: false,
+          orderId: cleanOrderId,
+          recipient: recipients.join(', '),
+          error: missingKeyErr
+        };
+      }
+
+      let anySent = false;
+      let anyAlreadySent = false;
+      let lastResendId: string | undefined;
+      let lastSentAt: string | undefined;
+      let lastError: string | undefined;
+
+      for (const recipient of recipients) {
+        // 4. Per-order & per-recipient idempotency check
+        const idemp = await checkEmailEventAlreadySent(supabase, order, 'admin_new_order', recipient);
+        if (idemp.alreadySent && !options.forceResend) {
+          anyAlreadySent = true;
+          lastResendId = idemp.resendId || lastResendId;
+          lastSentAt = idemp.sentAt || lastSentAt;
+          console.log(
+            `[ADMIN ORDER EMAIL] Idempotency: admin notification already sent to ${recipient} for ${emailData.orderNumber}. Skipping duplicate.`
+          );
+          continue;
+        }
+
+        const recipientHash = crypto.createHash('sha256').update(recipient).digest('hex').slice(0, 12);
+        const idempotencyKey = options.forceResend
+          ? `oda-admin-new-order-${cleanOrderId}-${recipientHash}-${Date.now()}`
+          : `oda-admin-new-order-${cleanOrderId}-${recipientHash}`;
+
+        let sendRes: { success: boolean; resendId?: string; error?: string };
+        try {
+          sendRes = await dispatchFn({
+            from: fromSender,
+            to: recipient,
+            replyTo: 'info@odamarket.co.ke',
+            subject,
+            html,
+            text,
+            idempotencyKey
+          });
+        } catch (dispatchErr: any) {
+          sendRes = {
+            success: false,
+            error: dispatchErr?.message || 'Unexpected Resend dispatch error'
+          };
+        }
+
+        if (sendRes.success) {
+          anySent = true;
+          lastResendId = sendRes.resendId || `resend_${Date.now()}`;
+          lastSentAt = new Date().toISOString();
+          console.log(
+            `[ADMIN ORDER EMAIL] Sent admin notification for ${emailData.orderNumber} (payment: ${emailData.paymentStatus}) to ${recipient} (Resend ID: ${lastResendId})`
+          );
+        } else {
+          lastError = sendRes.error || 'Resend API dispatch failed';
+          console.error(
+            `[ADMIN ORDER EMAIL] Failed to send admin notification for ${emailData.orderNumber} to ${recipient}:`,
+            lastError
+          );
+        }
+
+        await recordOrderEmailEvent({
+          supabase,
+          order,
+          eventType: 'admin_new_order',
+          recipientEmail: recipient,
+          status: sendRes.success ? 'sent' : 'failed',
+          resendId: sendRes.resendId,
+          errorMessage: sendRes.success ? undefined : (sendRes.error || 'Resend API dispatch failed')
+        });
+      }
+
+      if (!anySent && anyAlreadySent) {
+        return {
+          success: true,
+          skipped: true,
+          alreadySent: true,
+          orderId: cleanOrderId,
+          resendId: lastResendId,
+          sentAt: lastSentAt,
+          recipient: recipients.join(', ')
+        };
+      }
+
+      return {
+        success: anySent,
+        orderId: cleanOrderId,
+        resendId: lastResendId,
+        sentAt: lastSentAt,
+        recipient: recipients.join(', '),
+        ...(anySent ? {} : { error: lastError || 'Failed to send admin notification email' })
+      };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Unexpected admin notification error';
+      console.error(`[ADMIN ORDER EMAIL] Unexpected exception for order ${cleanOrderId}:`, errMsg);
+      return {
+        success: false,
+        orderId: cleanOrderId,
+        error: errMsg
+      };
+    }
+  })();
+
+  if (!options.forceResend && !options.sendEmailFn) {
+    inFlightDispatches.set(lockKey, task);
+  }
+  try {
+    return await task;
+  } finally {
+    if (!options.forceResend && !options.sendEmailFn) {
+      inFlightDispatches.delete(lockKey);
+    }
+  }
+}

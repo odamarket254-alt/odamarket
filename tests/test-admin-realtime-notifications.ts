@@ -8,6 +8,11 @@ import {
   parseOrderIdFromNotification,
   isAdminOrderReceivedNotification
 } from '../src/services/notificationService.js';
+import {
+  isOrderAlertSoundEnabled,
+  setOrderAlertSoundEnabled,
+  playOrderAlertSound
+} from '../src/lib/orderAlertSound.js';
 
 type TableName =
   | 'profiles'
@@ -460,6 +465,13 @@ async function runTests() {
   assert.equal(syncSecond.synced, 0);
   assert.equal(syncSecond.createdNotifications.length, 0);
   pass('syncRecentPaidOrdersForAdmins creates notifications for missed paid orders once idempotently');
+
+  // 7. Order alert sound helper handles default enabled state & non-browser execution gracefully
+  assert.equal(isOrderAlertSoundEnabled(), true);
+  setOrderAlertSoundEnabled(false);
+  const soundPlayed = await playOrderAlertSound();
+  assert.equal(soundPlayed, false);
+  pass('orderAlertSound defaults to enabled and fails safely outside browser audio contexts');
 
   console.log(`\nALL ${passed} ADMIN ORDER-ONLY REAL-TIME NOTIFICATION TESTS PASSED!`);
 }

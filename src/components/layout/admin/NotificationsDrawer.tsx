@@ -9,7 +9,9 @@ import {
   RefreshCw,
   Trash2,
   ExternalLink,
-  AlertCircle
+  AlertCircle,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import { format, formatDistanceToNow } from 'date-fns';
@@ -17,6 +19,13 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { useNotificationStore, AppNotification } from '../../../store/useNotificationStore';
 import { isAdminOrderReceivedNotification } from '../../../services/notificationService';
 import { supabase } from '../../../lib/supabase';
+import {
+  isOrderAlertSoundEnabled,
+  setOrderAlertSoundEnabled,
+  unlockOrderAlertAudio,
+  playOrderAlertSound,
+  isOrderAudioUnlocked
+} from '../../../lib/orderAlertSound';
 
 function getAdminOrderTargetPath(notif: AppNotification): string {
   if (notif.order_id) {
@@ -39,66 +48,12 @@ function formatAdminTime(dateStr: string): string {
   }
 }
 
-function playOrderAlertChime() {
-  try {
-    if (typeof window === 'undefined') return;
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-
-    const ctx = new AudioCtx();
-    const playNotes = () => {
-      const now = ctx.currentTime;
-      const notes = [
-        { freq: 880, start: 0, duration: 0.14 },
-        { freq: 1174.66, start: 0.11, duration: 0.24 }
-      ];
-
-      for (const note of notes) {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(note.freq, now + note.start);
-
-        gain.gain.setValueAtTime(0.0001, now + note.start);
-        gain.gain.exponentialRampToValueAtTime(0.07, now + note.start + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.duration);
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + note.start);
-        osc.stop(now + note.start + note.duration + 0.02);
-      }
-
-      setTimeout(() => {
-        try {
-          void ctx.close();
-        } catch {
-          // ignore
-        }
-      }, 600);
-    };
-
-    if (ctx.state === 'suspended') {
-      ctx.resume().then(playNotes).catch(() => {
-        try {
-          void ctx.close();
-        } catch {
-          // ignore
-        }
-      });
-    } else {
-      playNotes();
-    }
-  } catch {
-    // Browser autoplay or Web Audio API unavailable — non-fatal
-  }
-}
-
 export default function NotificationsDrawer() {
   const { user } = useAuthStore();
   const navigate = useNavigate();
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'unread'>('all');
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => isOrderAlertSoundEnabled());
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initialLoadedRef = useRef(false);
   const seenOrderKeysRef = useRef<Set<string>>(new Set());
@@ -126,7 +81,32 @@ export default function NotificationsDrawer() {
     [orderNotifications]
   );
 
-  // Play gentle chime automatically when any genuinely new unread order notification arrives
+  // Unlock Web Audio on first user interaction anywhere in the Admin Panel
+  useEffect(() => {
+    if (typeof window === 'undefined' || isOrderAudioUnlocked()) return;
+    const handleUnlock = () => {
+      void unlockOrderAlertAudio().then((unlocked) => {
+        if (unlocked) {
+          window.removeEventListener('pointerdown', handleUnlock, true);
+          window.removeEventListener('keydown', handleUnlock, true);
+          window.removeEventListener('touchstart', handleUnlock, true);
+          window.removeEventListener('click', handleUnlock, true);
+        }
+      });
+    };
+    window.addEventListener('pointerdown', handleUnlock, { capture: true, passive: true });
+    window.addEventListener('keydown', handleUnlock, { capture: true, passive: true });
+    window.addEventListener('touchstart', handleUnlock, { capture: true, passive: true });
+    window.addEventListener('click', handleUnlock, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock, true);
+      window.removeEventListener('keydown', handleUnlock, true);
+      window.removeEventListener('touchstart', handleUnlock, true);
+      window.removeEventListener('click', handleUnlock, true);
+    };
+  }, []);
+
+  // Play order alert sound automatically whenever any new unread order notification arrives
   useEffect(() => {
     if (!user?.id) {
       initialLoadedRef.current = false;
@@ -153,7 +133,7 @@ export default function NotificationsDrawer() {
     }
 
     if (hasNewOrderArrival) {
-      playOrderAlertChime();
+      void playOrderAlertSound();
     }
   }, [orderNotifications, user?.id]);
 
@@ -166,6 +146,7 @@ export default function NotificationsDrawer() {
     let sseAbortController: AbortController | null = null;
     let sseAttempt = 0;
     let syncInFlight = false;
+    let cleanupRealtimeSubscriptions: (() => void) | null = null;
 
     const pushRawOrderNotification = (raw: any) => {
       if (!raw || raw.user_id !== user.id || !isAdminOrderReceivedNotification(raw)) return;
@@ -213,18 +194,6 @@ export default function NotificationsDrawer() {
         await fetchNotifications(user.id);
       }
     };
-
-    // 1. Initial load: baseline existing notifications first, then mark initialLoadedRef so newly synced/arriving ones toast & chime
-    void (async () => {
-      await fetchNotifications(user.id);
-      if (isDisposed) return;
-      const baseline = useNotificationStore.getState().notifications.filter(isAdminOrderReceivedNotification);
-      for (const n of baseline) {
-        seenOrderKeysRef.current.add(n.type || n.id);
-      }
-      initialLoadedRef.current = true;
-      await syncAndFetchOrders();
-    })();
 
     // 2. Authenticated SSE stream to /api/notifications/admin-stream for instant zero-refresh order pushes
     const connectAdminSse = async () => {
@@ -319,15 +288,6 @@ export default function NotificationsDrawer() {
       }
     };
 
-    void connectAdminSse();
-
-    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
-      if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && !isDisposed) {
-        sseAttempt = 0;
-        void connectAdminSse();
-      }
-    });
-
     const handleVisibilitySync = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !isDisposed) {
         void syncAndFetchOrders();
@@ -337,48 +297,75 @@ export default function NotificationsDrawer() {
       document.addEventListener('visibilitychange', handleVisibilitySync);
     }
 
-    const unsubscribeUserFeed = setupRealtimeSubscription(user.id);
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && !isDisposed && initialLoadedRef.current) {
+        sseAttempt = 0;
+        void connectAdminSse();
+      }
+    });
 
-    // 3. Direct Supabase Realtime Broadcast listener for instant new-order bell pushes
-    const adminBroadcastChannel = supabase
-      .channel('admin-order-notifications')
-      .on('broadcast', { event: 'new_order_notification' }, (eventPayload: any) => {
-        pushRawOrderNotification(eventPayload?.payload);
-      })
-      .subscribe();
+    // 1. Seed baseline existing notifications first so old alerts don't chime, then start SSE + Realtime streams
+    void (async () => {
+      await fetchNotifications(user.id);
+      if (isDisposed) return;
+      const baseline = useNotificationStore.getState().notifications.filter(isAdminOrderReceivedNotification);
+      for (const n of baseline) {
+        seenOrderKeysRef.current.add(n.type || n.id);
+      }
+      initialLoadedRef.current = true;
 
-    // 4. Secondary Realtime channel strictly on paid orders received from users
-    const scheduleSyncAndFetch = () => {
-      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = setTimeout(() => {
-        if (!isDisposed) void syncAndFetchOrders();
-      }, 250);
-    };
+      const unsubscribeUserFeed = setupRealtimeSubscription(user.id);
 
-    const adminOrderBellChannel = supabase
-      .channel(`admin-order-bell-${user.id}-${Date.now()}`)
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'orders' },
-        (payload: any) => {
-          const nextPay = String(payload?.new?.payment_status || '').toLowerCase();
-          const prevPay = String(payload?.old?.payment_status || '').toLowerCase();
-          if (nextPay !== prevPay && (nextPay === 'success' || nextPay === 'paid')) {
-            scheduleSyncAndFetch();
+      const adminBroadcastChannel = supabase
+        .channel('admin-order-notifications')
+        .on('broadcast', { event: 'new_order_notification' }, (eventPayload: any) => {
+          pushRawOrderNotification(eventPayload?.payload);
+        })
+        .subscribe();
+
+      const scheduleSyncAndFetch = () => {
+        if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = setTimeout(() => {
+          if (!isDisposed) void syncAndFetchOrders();
+        }, 250);
+      };
+
+      const adminOrderBellChannel = supabase
+        .channel(`admin-order-bell-${user.id}-${Date.now()}`)
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'orders' },
+          (payload: any) => {
+            const nextPay = String(payload?.new?.payment_status || '').toLowerCase();
+            const prevPay = String(payload?.old?.payment_status || '').toLowerCase();
+            if (nextPay !== prevPay && (nextPay === 'success' || nextPay === 'paid')) {
+              scheduleSyncAndFetch();
+            }
           }
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'orders' },
-        (payload: any) => {
-          const nextPay = String(payload?.new?.payment_status || '').toLowerCase();
-          if (nextPay === 'success' || nextPay === 'paid') {
-            scheduleSyncAndFetch();
+        )
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'orders' },
+          (payload: any) => {
+            const nextPay = String(payload?.new?.payment_status || '').toLowerCase();
+            if (nextPay === 'success' || nextPay === 'paid') {
+              scheduleSyncAndFetch();
+            }
           }
-        }
-      )
-      .subscribe();
+        )
+        .subscribe();
+
+      cleanupRealtimeSubscriptions = () => {
+        unsubscribeUserFeed();
+        supabase.removeChannel(adminBroadcastChannel);
+        supabase.removeChannel(adminOrderBellChannel);
+      };
+
+      await syncAndFetchOrders();
+      if (!isDisposed) {
+        void connectAdminSse();
+      }
+    })();
 
     return () => {
       isDisposed = true;
@@ -398,9 +385,7 @@ export default function NotificationsDrawer() {
         document.removeEventListener('visibilitychange', handleVisibilitySync);
       }
       authListener?.subscription?.unsubscribe();
-      unsubscribeUserFeed();
-      supabase.removeChannel(adminBroadcastChannel);
-      supabase.removeChannel(adminOrderBellChannel);
+      cleanupRealtimeSubscriptions?.();
     };
   }, [user?.id, fetchNotifications, addNotification, setupRealtimeSubscription]);
 
@@ -431,11 +416,24 @@ export default function NotificationsDrawer() {
     await markAllAsRead(user.id, unreadIds);
   };
 
+  const handleToggleSound = async () => {
+    await unlockOrderAlertAudio();
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    setOrderAlertSoundEnabled(next);
+    if (next) {
+      void playOrderAlertSound({ force: true });
+    }
+  };
+
   return (
     <>
       <button
         type="button"
-        onClick={() => setIsOpen(true)}
+        onClick={() => {
+          void unlockOrderAlertAudio();
+          setIsOpen(true);
+        }}
         aria-label={`Order notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
         aria-expanded={isOpen}
         className="relative p-2 text-[#5F5A54] hover:bg-[#E8DCC9] rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[#C65A28]/20"
@@ -480,6 +478,20 @@ export default function NotificationsDrawer() {
                   )}
                 </div>
                 <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleSound()}
+                    className={cn(
+                      'p-2 rounded-full transition-colors',
+                      soundEnabled
+                        ? 'text-[#C65A28] hover:bg-[#C65A28]/10'
+                        : 'text-[#8B857D] hover:bg-[#E8DCC9]'
+                    )}
+                    title={soundEnabled ? 'Mute order alert sound' : 'Unmute order alert sound'}
+                    aria-label={soundEnabled ? 'Mute order alert sound' : 'Unmute order alert sound'}
+                  >
+                    {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                  </button>
                   {user?.id && unreadCount > 0 && (
                     <button
                       type="button"
@@ -627,7 +639,7 @@ export default function NotificationsDrawer() {
               </div>
 
               {/* Footer */}
-              <div className="px-6 py-3 border-t border-[#E8DCC9] bg-[#FAF5EC]/50 flex items-center justify-between">
+              <div className="px-6 py-3 border-t border-[#E8DCC9] bg-[#FAF5EC]/50 flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -638,16 +650,29 @@ export default function NotificationsDrawer() {
                 >
                   View All Orders →
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (user?.id) void fetchNotifications(user.id);
-                  }}
-                  className="text-xs font-medium text-[#5F5A54] hover:text-[#3A2418] inline-flex items-center gap-1"
-                >
-                  <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} />
-                  Refresh
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void unlockOrderAlertAudio().then(() => playOrderAlertSound({ force: true }));
+                    }}
+                    className="text-xs font-medium text-[#5F5A54] hover:text-[#3A2418] inline-flex items-center gap-1"
+                    title="Play order alert sound"
+                  >
+                    <Volume2 className="w-3.5 h-3.5 text-[#C65A28]" />
+                    Test sound
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (user?.id) void fetchNotifications(user.id);
+                    }}
+                    className="text-xs font-medium text-[#5F5A54] hover:text-[#3A2418] inline-flex items-center gap-1"
+                  >
+                    <RefreshCw className={cn('w-3 h-3', loading && 'animate-spin')} />
+                    Refresh
+                  </button>
+                </div>
               </div>
             </motion.div>
           </>

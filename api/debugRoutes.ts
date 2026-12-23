@@ -209,7 +209,8 @@ router.get("/email/password-reset-preview", (req, res) => {
     const firstName = typeof req.query.name === "string" ? req.query.name.trim() : "Customer";
     const { html } = buildPasswordResetEmailHtml({
       resetUrl: "https://odamarket.co.ke/reset-password?preview=true",
-      firstName
+      firstName,
+      logoMode: "preview"
     });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     return res.status(200).send(html);
@@ -229,7 +230,8 @@ router.get("/email/password-changed-preview", (req, res) => {
     const { html } = buildPasswordChangedEmailHtml({
       email: "customer@example.com",
       revertUrl: "https://odamarket.co.ke/reset-password?security=revert&preview=true",
-      firstName
+      firstName,
+      logoMode: "preview"
     });
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     return res.status(200).send(html);

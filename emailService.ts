@@ -5741,6 +5741,99 @@ export async function sendAdminNewOrderEmailForOrder(
 }
 
 /**
+ * Brand logo handling for transactional HTML emails.
+ * - 'cid': embeds `public/images/oda-logo-email.png` directly as an inline MIME attachment
+ *          so Gmail, Outlook, Yahoo, and Apple Mail always show the logo without being blocked
+ *          by Cloudflare bot challenges, private dev-preview auth redirects, or image proxies.
+ * - 'preview': uses a relative `/images/oda-logo-email.png` path for browser preview routes.
+ * - 'url': uses `EMAIL_LOGO_URL` (when set to a safe http(s) URL) or the public production asset.
+ */
+type EmailBrandLogoMode = 'cid' | 'preview' | 'url';
+
+const ODA_EMAIL_LOGO_CID = 'oda-logo';
+const ODA_EMAIL_LOGO_FALLBACK_URL = 'https://odamarket.co.ke/images/oda-logo-email.png';
+let cachedOdaLogoAttachment: {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+  contentId: string;
+} | null | undefined;
+
+function getOdaLogoEmailAttachment() {
+  if (cachedOdaLogoAttachment !== undefined) {
+    return cachedOdaLogoAttachment;
+  }
+  const candidates = [
+    { filePath: path.join(process.cwd(), 'public', 'images', 'oda-logo-email.png'), filename: 'oda-logo.png', contentType: 'image/png' },
+    { filePath: path.join(process.cwd(), 'public', 'images', 'oda-logo.png.jpeg'), filename: 'oda-logo.png', contentType: 'image/png' }
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate.filePath)) {
+        cachedOdaLogoAttachment = {
+          filename: candidate.filename,
+          content: fs.readFileSync(candidate.filePath),
+          contentType: candidate.contentType,
+          contentId: ODA_EMAIL_LOGO_CID
+        };
+        return cachedOdaLogoAttachment;
+      }
+    } catch (err) {
+      console.warn('[EmailLogo] Could not read logo asset from disk:', err);
+    }
+  }
+  cachedOdaLogoAttachment = null;
+  return null;
+}
+
+function isNonPublicPreviewHost(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.run.app')
+    );
+  } catch {
+    return true;
+  }
+}
+
+function resolveEmailPublicSiteUrl(): string {
+  const candidates = [
+    process.env.PUBLIC_SITE_URL,
+    process.env.APP_URL,
+    process.env.VITE_APP_URL
+  ];
+  for (const candidate of candidates) {
+    const trimmed = String(candidate || '').trim().replace(/\/$/, '');
+    if (trimmed && /^https?:\/\//i.test(trimmed) && !isNonPublicPreviewHost(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'https://odamarket.co.ke';
+}
+
+function resolveEmailBrandLogoSrc(logoMode: EmailBrandLogoMode = 'url'): string {
+  if (logoMode === 'cid') {
+    return `cid:${ODA_EMAIL_LOGO_CID}`;
+  }
+  if (logoMode === 'preview') {
+    return '/images/oda-logo-email.png';
+  }
+  const explicitLogoUrl = String(process.env.EMAIL_LOGO_URL || '').trim();
+  if (explicitLogoUrl && /^https?:\/\//i.test(explicitLogoUrl) && !isNonPublicPreviewHost(explicitLogoUrl)) {
+    return explicitLogoUrl;
+  }
+  const siteUrl = resolveEmailPublicSiteUrl();
+  if (siteUrl === 'https://odamarket.co.ke') {
+    return ODA_EMAIL_LOGO_FALLBACK_URL;
+  }
+  return `${siteUrl}/images/oda-logo-email.png`;
+}
+
+/**
  * 11. BRANDED PASSWORD RESET EMAIL TEMPLATE & SENDER
  *
  * Loads `/email-templates/password-reset.html` (with safe inline HTML fallback),
@@ -5751,6 +5844,7 @@ export function buildPasswordResetEmailHtml(params: {
   resetUrl: string;
   firstName?: string;
   email?: string;
+  logoMode?: EmailBrandLogoMode;
 }): { subject: string; html: string; text: string } {
   const rawUrl = String(params.resetUrl || '').trim();
   const safeResetHref = /^https?:\/\//i.test(rawUrl)
@@ -5777,18 +5871,10 @@ export function buildPasswordResetEmailHtml(params: {
     'Team ODA Market'
   ].join('\n');
 
-  const publicSiteUrl = (
-    process.env.PUBLIC_SITE_URL ||
-    process.env.APP_URL ||
-    process.env.VITE_APP_URL ||
-    'https://odamarket.co.ke'
-  ).replace(/\/$/, '');
-  const safeSiteUrl = /^https?:\/\//i.test(publicSiteUrl)
-    ? escapeHtml(publicSiteUrl)
-    : 'https://odamarket.co.ke';
-  const safeLogoUrl = /^https?:\/\//i.test(publicSiteUrl)
-    ? escapeHtml(`${publicSiteUrl}/images/oda-logo.png.jpeg`)
-    : 'https://odamarket.co.ke/images/oda-logo.png.jpeg';
+  const publicSiteUrl = resolveEmailPublicSiteUrl();
+  const safeSiteUrl = escapeHtml(publicSiteUrl);
+  const resolvedLogoMode: EmailBrandLogoMode = params.logoMode || 'url';
+  const safeLogoUrl = escapeHtml(resolveEmailBrandLogoSrc(resolvedLogoMode));
 
   try {
     const templatePath = path.join(process.cwd(), 'email-templates', 'password-reset.html');
@@ -5798,8 +5884,11 @@ export function buildPasswordResetEmailHtml(params: {
       if (cleanFirstName) {
         html = html.replace(/>\s*Hello,\s*</, () => `>${greetingHtml}<`);
       }
+      html = html.replace(
+        /https:\/\/odamarket\.co\.ke\/images\/oda-logo(?:-email\.png|\.png\.jpeg)/g,
+        () => safeLogoUrl
+      );
       if (safeSiteUrl !== 'https://odamarket.co.ke') {
-        html = html.replace(/https:\/\/odamarket\.co\.ke\/images\/oda-logo\.png\.jpeg/g, () => safeLogoUrl);
         html = html.replace(/href="https:\/\/odamarket\.co\.ke"/g, () => `href="${safeSiteUrl}"`);
       }
       return { subject, html, text };
@@ -5824,7 +5913,7 @@ export function buildPasswordResetEmailHtml(params: {
           <tr>
             <td align="center" style="padding: 36px 30px 20px 30px; text-align: center;">
               <a href="${safeSiteUrl}" target="_blank" style="text-decoration: none; display: inline-block;">
-                <img src="${safeLogoUrl}" alt="ODA Market" width="120" style="display: block; max-width: 120px; height: auto; margin: 0 auto 10px auto; border-radius: 10px;" />
+                <img src="${safeLogoUrl}" alt="ODA Market" width="160" style="display: block; width: 160px; max-width: 160px; height: auto; margin: 0 auto 10px auto; border: 0;" />
                 <h1 style="margin: 0; color: #D96A27; font-size: 28px; font-weight: 800;">ODA MARKET</h1>
               </a>
             </td>
@@ -5935,26 +6024,27 @@ export async function sendPasswordResetEmail(params: {
   }
 
   // 2. Send the branded HTML template from /email-templates/password-reset.html via Resend
+  const logoAttachment = getOdaLogoEmailAttachment();
   const { subject, html, text } = buildPasswordResetEmailHtml({
     resetUrl,
     firstName: resolvedFirstName,
-    email: normEmail
+    email: normEmail,
+    logoMode: logoAttachment ? 'cid' : 'url'
   });
 
   try {
     let activeClient = getResendClient() || resend;
     let activeKey = getActiveResendApiKey();
-    let sendRes = await activeClient.emails.send(
-      {
-        from: fromSender,
-        to: [normEmail],
-        replyTo: 'info@odamarket.co.ke',
-        subject,
-        html,
-        text
-      },
-      { idempotencyKey }
-    );
+    const payload = {
+      from: fromSender,
+      to: [normEmail],
+      replyTo: 'info@odamarket.co.ke',
+      subject,
+      html,
+      text,
+      ...(logoAttachment ? { attachments: [logoAttachment] } : {})
+    };
+    let sendRes = await activeClient.emails.send(payload, { idempotencyKey });
 
     while (sendRes.error && isUnverifiedDomainOrRestrictedKeyError(sendRes.error)) {
       const switched = markResendApiKeyRejected(activeKey, sendRes.error.message);
@@ -5963,17 +6053,7 @@ export async function sendPasswordResetEmail(params: {
       if (!nextClient) break;
       activeClient = nextClient;
       activeKey = getActiveResendApiKey();
-      sendRes = await activeClient.emails.send(
-        {
-          from: fromSender,
-          to: [normEmail],
-          replyTo: 'info@odamarket.co.ke',
-          subject,
-          html,
-          text
-        },
-        { idempotencyKey }
-      );
+      sendRes = await activeClient.emails.send(payload, { idempotencyKey });
     }
 
     if (sendRes.error) {
@@ -6014,6 +6094,7 @@ export function buildPasswordChangedEmailHtml(params: {
   revertUrl: string;
   firstName?: string;
   changedAt?: string;
+  logoMode?: EmailBrandLogoMode;
 }): { subject: string; html: string; text: string } {
   const rawRevertUrl = String(params.revertUrl || '').trim();
   const safeRevertHref = /^https?:\/\//i.test(rawRevertUrl)
@@ -6056,18 +6137,10 @@ export function buildPasswordChangedEmailHtml(params: {
     'Team ODA Market'
   ].join('\n');
 
-  const publicSiteUrl = (
-    process.env.PUBLIC_SITE_URL ||
-    process.env.APP_URL ||
-    process.env.VITE_APP_URL ||
-    'https://odamarket.co.ke'
-  ).replace(/\/$/, '');
-  const safeSiteUrl = /^https?:\/\//i.test(publicSiteUrl)
-    ? escapeHtml(publicSiteUrl)
-    : 'https://odamarket.co.ke';
-  const safeLogoUrl = /^https?:\/\//i.test(publicSiteUrl)
-    ? escapeHtml(`${publicSiteUrl}/images/oda-logo.png.jpeg`)
-    : 'https://odamarket.co.ke/images/oda-logo.png.jpeg';
+  const publicSiteUrl = resolveEmailPublicSiteUrl();
+  const safeSiteUrl = escapeHtml(publicSiteUrl);
+  const resolvedLogoMode: EmailBrandLogoMode = params.logoMode || 'url';
+  const safeLogoUrl = escapeHtml(resolveEmailBrandLogoSrc(resolvedLogoMode));
 
   try {
     const templatePath = path.join(process.cwd(), 'email-templates', 'password-changed.html');
@@ -6080,8 +6153,11 @@ export function buildPasswordChangedEmailHtml(params: {
       if (cleanFirstName) {
         html = html.replace(/>\s*Hello,\s*</, () => `>${greetingHtml}<`);
       }
+      html = html.replace(
+        /https:\/\/odamarket\.co\.ke\/images\/oda-logo(?:-email\.png|\.png\.jpeg)/g,
+        () => safeLogoUrl
+      );
       if (safeSiteUrl !== 'https://odamarket.co.ke') {
-        html = html.replace(/https:\/\/odamarket\.co\.ke\/images\/oda-logo\.png\.jpeg/g, () => safeLogoUrl);
         html = html.replace(/href="https:\/\/odamarket\.co\.ke"/g, () => `href="${safeSiteUrl}"`);
       }
       return { subject, html, text };
@@ -6106,7 +6182,7 @@ export function buildPasswordChangedEmailHtml(params: {
           <tr>
             <td align="center" style="padding: 36px 30px 20px 30px; text-align: center;">
               <a href="${safeSiteUrl}" target="_blank" style="text-decoration: none; display: inline-block;">
-                <img src="${safeLogoUrl}" alt="ODA Market" width="120" style="display: block; max-width: 120px; height: auto; margin: 0 auto 10px auto; border-radius: 10px;" />
+                <img src="${safeLogoUrl}" alt="ODA Market" width="160" style="display: block; width: 160px; max-width: 160px; height: auto; margin: 0 auto 10px auto; border: 0;" />
                 <h1 style="margin: 0; color: #D96A27; font-size: 28px; font-weight: 800;">ODA MARKET</h1>
               </a>
             </td>
@@ -6225,27 +6301,28 @@ export async function sendPasswordChangedEmail(params: {
   }
 
   // 2. Send branded HTML template from /email-templates/password-changed.html via Resend
+  const logoAttachment = getOdaLogoEmailAttachment();
   const { subject, html, text } = buildPasswordChangedEmailHtml({
     email: normEmail,
     revertUrl,
     firstName: resolvedFirstName,
-    changedAt: resolvedChangedAt
+    changedAt: resolvedChangedAt,
+    logoMode: logoAttachment ? 'cid' : 'url'
   });
 
   try {
     let activeClient = getResendClient() || resend;
     let activeKey = getActiveResendApiKey();
-    let sendRes = await activeClient.emails.send(
-      {
-        from: fromSender,
-        to: [normEmail],
-        replyTo: 'info@odamarket.co.ke',
-        subject,
-        html,
-        text
-      },
-      { idempotencyKey }
-    );
+    const payload = {
+      from: fromSender,
+      to: [normEmail],
+      replyTo: 'info@odamarket.co.ke',
+      subject,
+      html,
+      text,
+      ...(logoAttachment ? { attachments: [logoAttachment] } : {})
+    };
+    let sendRes = await activeClient.emails.send(payload, { idempotencyKey });
 
     while (sendRes.error && isUnverifiedDomainOrRestrictedKeyError(sendRes.error)) {
       const switched = markResendApiKeyRejected(activeKey, sendRes.error.message);
@@ -6254,17 +6331,7 @@ export async function sendPasswordChangedEmail(params: {
       if (!nextClient) break;
       activeClient = nextClient;
       activeKey = getActiveResendApiKey();
-      sendRes = await activeClient.emails.send(
-        {
-          from: fromSender,
-          to: [normEmail],
-          replyTo: 'info@odamarket.co.ke',
-          subject,
-          html,
-          text
-        },
-        { idempotencyKey }
-      );
+      sendRes = await activeClient.emails.send(payload, { idempotencyKey });
     }
 
     if (sendRes.error) {

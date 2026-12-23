@@ -31,6 +31,7 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'images/oda-logo.png.jpeg',
+          'images/oda-logo-email.png',
           'images/oda-logo.svg',
           'manifest.webmanifest',
         ],

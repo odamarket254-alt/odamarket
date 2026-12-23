@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { getEmailDiagnostics, logEmailDiagnostics } from "../src/lib/emailDiagnostics.js";
-import { buildBroadcastEmailHtml } from "../emailService.js";
+import { buildBroadcastEmailHtml, buildPasswordResetEmailHtml, buildPasswordChangedEmailHtml } from "../emailService.js";
 import { getPayHeroConfig, PAYHERO_BASE_URL } from "../routes/payheroService.js";
 
 const router = Router();
@@ -196,6 +196,45 @@ router.get("/email/broadcast-preview", (req, res) => {
     return res.status(200).send(html);
   } catch (err: any) {
     console.error("[Email Diagnostics] Error rendering broadcast preview:", err);
+    return res.status(500).send(`<pre>Error: ${err?.message}</pre>`);
+  }
+});
+
+/**
+ * GET /api/debug/email/password-reset-preview
+ * Renders the branded ODA Market password reset email template for visual QA.
+ */
+router.get("/email/password-reset-preview", (req, res) => {
+  try {
+    const firstName = typeof req.query.name === "string" ? req.query.name.trim() : "Customer";
+    const { html } = buildPasswordResetEmailHtml({
+      resetUrl: "https://odamarket.co.ke/reset-password?preview=true",
+      firstName
+    });
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    return res.status(200).send(html);
+  } catch (err: any) {
+    console.error("[Email Diagnostics] Error rendering password reset preview:", err);
+    return res.status(500).send(`<pre>Error: ${err?.message}</pre>`);
+  }
+});
+
+/**
+ * GET /api/debug/email/password-changed-preview
+ * Renders the branded ODA Market password changed confirmation email template for visual QA.
+ */
+router.get("/email/password-changed-preview", (req, res) => {
+  try {
+    const firstName = typeof req.query.name === "string" ? req.query.name.trim() : "Customer";
+    const { html } = buildPasswordChangedEmailHtml({
+      email: "customer@example.com",
+      revertUrl: "https://odamarket.co.ke/reset-password?security=revert&preview=true",
+      firstName
+    });
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    return res.status(200).send(html);
+  } catch (err: any) {
+    console.error("[Email Diagnostics] Error rendering password changed preview:", err);
     return res.status(500).send(`<pre>Error: ${err?.message}</pre>`);
   }
 });

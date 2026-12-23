@@ -11,6 +11,8 @@ import {
   sendRegistrationEmail,
   ensureWelcomeSeriesAutomation,
   sendLoginOtpEmail,
+  sendPasswordResetEmail,
+  sendPasswordChangedEmail,
   getCandidateResendApiKeys
 } from '../emailService.js';
 import { sendSafeApiError, logServerError } from './apiErrorHandler.js';
@@ -2413,6 +2415,295 @@ router.get('/otp-diagnostics', async (_req, res) => {
   };
 
   return res.status(200).json(diagnostics);
+});
+
+const passwordResetCooldowns = new Map<string, number>();
+const PASSWORD_RESET_COOLDOWN_MS = 60 * 1000;
+
+function resolveSafeResetRedirectUrl(rawRedirectTo?: unknown, isSecurityRevert = false): string {
+  const defaultBase = cleanEnvValue(process.env.APP_URL || process.env.VITE_APP_URL) || 'https://odamarket.co.ke';
+  const suffix = isSecurityRevert ? '/reset-password?security=revert' : '/reset-password';
+  const fallbackUrl = `${defaultBase.replace(/\/$/, '')}${suffix}`;
+
+  if (typeof rawRedirectTo !== 'string' || !rawRedirectTo.trim()) {
+    return fallbackUrl;
+  }
+
+  try {
+    const parsed = new URL(rawRedirectTo.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return fallbackUrl;
+    }
+
+    const hostname = parsed.hostname.toLowerCase();
+    const configuredOrigins = [
+      cleanEnvValue(process.env.APP_URL),
+      cleanEnvValue(process.env.VITE_APP_URL),
+      cleanEnvValue(process.env.PUBLIC_SITE_URL)
+    ]
+      .filter(Boolean)
+      .map((originStr) => {
+        try {
+          return new URL(originStr).hostname.toLowerCase();
+        } catch {
+          return '';
+        }
+      })
+      .filter(Boolean);
+
+    const isAllowedHost =
+      hostname === 'odamarket.co.ke' ||
+      hostname === 'www.odamarket.co.ke' ||
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname.endsWith('.run.app') ||
+      configuredOrigins.includes(hostname);
+
+    if (!isAllowedHost) {
+      return fallbackUrl;
+    }
+
+    // Always force the recovery path to /reset-password (with fixed safe query in revert mode)
+    return `${parsed.origin}${suffix}`;
+  } catch {
+    return fallbackUrl;
+  }
+}
+
+/**
+ * POST /api/auth/forgot-password
+ * Generates a Supabase Auth recovery link and sends the branded ODA Market password reset email via Resend.
+ * Always responds generically for syntactically valid emails so account existence is never disclosed.
+ */
+router.post('/forgot-password', async (req, res) => {
+  const genericSuccessMessage =
+    'If an account exists for that email address, we have sent password reset instructions.';
+
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+    const normalizedEmail = rawEmail.trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+    if (!normalizedEmail || normalizedEmail.length > 254 || !emailRegex.test(normalizedEmail)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please enter a valid email address.'
+      });
+    }
+
+    const now = Date.now();
+    const lastRequestedAt = passwordResetCooldowns.get(normalizedEmail);
+    if (lastRequestedAt && now - lastRequestedAt < PASSWORD_RESET_COOLDOWN_MS) {
+      return res.status(200).json({
+        success: true,
+        message: genericSuccessMessage
+      });
+    }
+    passwordResetCooldowns.set(normalizedEmail, now);
+
+    // Prune stale cooldown entries periodically
+    if (passwordResetCooldowns.size > 500) {
+      for (const [k, ts] of passwordResetCooldowns.entries()) {
+        if (now - ts > PASSWORD_RESET_COOLDOWN_MS) {
+          passwordResetCooldowns.delete(k);
+        }
+      }
+    }
+
+    const safeRedirectUrl = resolveSafeResetRedirectUrl(req.body?.redirectTo);
+
+    const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
+      type: 'recovery',
+      email: normalizedEmail,
+      options: {
+        redirectTo: safeRedirectUrl
+      }
+    });
+
+    if (linkError || !linkData?.properties?.action_link) {
+      // Do not reveal whether the email exists in Supabase Auth
+      return res.status(200).json({
+        success: true,
+        message: genericSuccessMessage
+      });
+    }
+
+    const actionLink = linkData.properties.action_link;
+    const userObj = linkData.user;
+    let firstName =
+      String((userObj?.user_metadata as any)?.first_name || '').trim() ||
+      String((userObj?.user_metadata as any)?.full_name || '').trim().split(' ')[0] ||
+      '';
+
+    if (!firstName && userObj?.id) {
+      try {
+        const { data: prof } = await supabaseAdmin
+          .from('profiles')
+          .select('first_name')
+          .eq('id', userObj.id)
+          .maybeSingle();
+        if (prof?.first_name) {
+          firstName = String(prof.first_name).trim();
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const hasResendKey = getCandidateResendApiKeys().length > 0;
+    if (hasResendKey) {
+      const emailRes = await sendPasswordResetEmail({
+        email: normalizedEmail,
+        resetUrl: actionLink,
+        firstName,
+        userId: userObj?.id
+      });
+
+      if (!emailRes.success) {
+        logServerError('error', new Error(String(emailRes.error || 'Password reset email failed')), {
+          operation: 'password_reset',
+          httpStatus: 500
+        });
+      }
+    } else {
+      // Fallback to Supabase's built-in recovery mailer only if Resend is unconfigured
+      await supabaseAnon.auth.resetPasswordForEmail(normalizedEmail, {
+        redirectTo: safeRedirectUrl
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: genericSuccessMessage
+    });
+  } catch (err: any) {
+    logServerError('error', err, { operation: 'password_reset' });
+    return res.status(200).json({
+      success: true,
+      message: genericSuccessMessage
+    });
+  }
+});
+
+const passwordChangedCooldowns = new Map<string, number>();
+const PASSWORD_CHANGED_COOLDOWN_MS = 60 * 1000;
+
+/**
+ * POST /api/auth/password-changed-notify
+ * Authenticated route triggered immediately after a user changes or resets their password.
+ * Sends a confirmation email containing a one-time recovery/revert link so the owner can
+ * secure their account if they did not make the change. Optionally revokes all active sessions.
+ */
+router.post('/password-changed-notify', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({
+        success: false,
+        error: CUSTOMER_MESSAGES.sessionExpired,
+        errorCode: 'SESSION_EXPIRED'
+      });
+    }
+
+    const token = authHeader.split(' ')[1];
+    const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(token);
+    if (userError || !userData?.user?.email) {
+      return res.status(401).json({
+        success: false,
+        error: CUSTOMER_MESSAGES.sessionExpired,
+        errorCode: 'SESSION_EXPIRED'
+      });
+    }
+
+    const authUser = userData.user;
+    const normalizedEmail = authUser.email.trim().toLowerCase();
+    const revokeAllSessions = Boolean(req.body?.revokeAllSessions);
+
+    // If completing a security revert, sign out all active sessions globally
+    if (revokeAllSessions) {
+      try {
+        await supabaseAdmin.auth.admin.signOut(authUser.id);
+      } catch (signOutErr) {
+        logServerError('warn', signOutErr, { operation: 'session', userId: authUser.id });
+      }
+    }
+
+    const now = Date.now();
+    const lastSentAt = passwordChangedCooldowns.get(authUser.id);
+    if (lastSentAt && now - lastSentAt < PASSWORD_CHANGED_COOLDOWN_MS) {
+      return res.status(200).json({ success: true, skipped: true });
+    }
+    passwordChangedCooldowns.set(authUser.id, now);
+
+    if (passwordChangedCooldowns.size > 500) {
+      for (const [k, ts] of passwordChangedCooldowns.entries()) {
+        if (now - ts > PASSWORD_CHANGED_COOLDOWN_MS) {
+          passwordChangedCooldowns.delete(k);
+        }
+      }
+    }
+
+    const safeRevertRedirectUrl = resolveSafeResetRedirectUrl(req.body?.redirectTo, true);
+
+    let firstName =
+      String((authUser.user_metadata as any)?.first_name || '').trim() ||
+      String((authUser.user_metadata as any)?.full_name || '').trim().split(' ')[0] ||
+      '';
+
+    if (!firstName) {
+      try {
+        const { data: prof } = await supabaseAdmin
+          .from('profiles')
+          .select('first_name')
+          .eq('id', authUser.id)
+          .maybeSingle();
+        if (prof?.first_name) {
+          firstName = String(prof.first_name).trim();
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    // Generate a fresh one-time Supabase recovery link for the "I Didn't Do This" button
+    const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
+      type: 'recovery',
+      email: normalizedEmail,
+      options: {
+        redirectTo: safeRevertRedirectUrl
+      }
+    });
+
+    const revertUrl =
+      !linkError && linkData?.properties?.action_link
+        ? linkData.properties.action_link
+        : `${safeRevertRedirectUrl.split('/reset-password')[0]}/forgot-password`;
+
+    const hasResendKey = getCandidateResendApiKeys().length > 0;
+    if (hasResendKey) {
+      const emailRes = await sendPasswordChangedEmail({
+        email: normalizedEmail,
+        revertUrl,
+        firstName
+      });
+
+      if (!emailRes.success) {
+        logServerError('error', new Error(String(emailRes.error || 'Password changed email failed')), {
+          operation: 'password_reset',
+          userId: authUser.id
+        });
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      sessionsRevoked: revokeAllSessions
+    });
+  } catch (err: any) {
+    logServerError('error', err, { operation: 'password_reset' });
+    // Never block or roll back an already-succeeded password change
+    return res.status(200).json({ success: false });
+  }
 });
 
 export default router;

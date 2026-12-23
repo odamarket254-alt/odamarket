@@ -1202,6 +1202,22 @@ export default function SettingsPage({ defaultTab }: SettingsPageProps = {}) {
 
       if (error) throw error;
 
+      // Send password-changed confirmation + revert email non-blockingly
+      void supabase.auth.getSession().then(({ data: sessionData }) => {
+        const token = sessionData?.session?.access_token;
+        if (!token) return;
+        fetch('/api/auth/password-changed-notify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            redirectTo: `${window.location.origin}/reset-password?security=revert`
+          })
+        }).catch(() => {});
+      });
+
       notify.success('Your password has been updated securely!');
       setNewPassword('');
       setConfirmPassword('');

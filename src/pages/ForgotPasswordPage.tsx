@@ -3,7 +3,6 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link } from "react-router-dom";
-import { supabase } from "../lib/supabase";
 import { notify } from "../lib/notify";
 import { CUSTOMER_MESSAGES, notifyAppError } from "../lib/errorHandling";
 import { ArrowLeft, Mail, ArrowRight, ShieldCheck, CheckCircle2 } from "lucide-react";
@@ -19,6 +18,7 @@ type ForgotPasswordFormValues = z.infer<typeof forgotPasswordSchema>;
 export default function ForgotPasswordPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [isSent, setIsSent] = useState(false);
+  const [submittedEmail, setSubmittedEmail] = useState("");
 
   const {
     register,
@@ -36,12 +36,24 @@ export default function ForgotPasswordPage() {
 
     setIsLoading(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(data.email, {
-        redirectTo: `${window.location.origin}/reset-password`,
+      const normalizedEmail = data.email.trim().toLowerCase();
+      const response = await fetch("/api/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: normalizedEmail,
+          redirectTo: `${window.location.origin}/reset-password`,
+        }),
       });
 
-      if (error) throw error;
+      const result = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(
+          result?.error || "We couldn't send password reset instructions right now. Please try again."
+        );
+      }
 
+      setSubmittedEmail(normalizedEmail);
       setIsSent(true);
       notify.success("Password reset instructions sent!");
     } catch (error: any) {
@@ -140,14 +152,23 @@ export default function ForgotPasswordPage() {
                 </div>
                 <h2 className="text-2xl font-bold text-[#1A1A1A] mb-3">Check your email</h2>
                 <p className="text-[#666] text-[15px] font-medium leading-relaxed mb-8">
-                  We have sent a password reset link to your email address. Please check your inbox.
+                  If an account exists for <span className="font-semibold text-[#1A1A1A]">{submittedEmail || "your email address"}</span>, we have sent password reset instructions. Please check your inbox and spam folder.
                 </p>
-                <Link
-                  to="/login"
-                  className="w-full h-[52px] rounded-xl bg-gray-100 hover:bg-gray-200 text-[#374151] font-bold text-[16px] transition-all duration-300 flex items-center justify-center"
-                >
-                  Return to login
-                </Link>
+                <div className="space-y-3">
+                  <Link
+                    to="/login"
+                    className="w-full h-[52px] rounded-xl bg-[#D96A27] hover:bg-[#c45a1f] text-white font-bold text-[16px] transition-all duration-300 flex items-center justify-center"
+                  >
+                    Return to login
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setIsSent(false)}
+                    className="w-full h-[46px] rounded-xl bg-gray-100 hover:bg-gray-200 text-[#374151] font-semibold text-[14px] transition-all duration-300 flex items-center justify-center"
+                  >
+                    Use a different email
+                  </button>
+                </div>
               </motion.div>
             )}
           </AnimatePresence>

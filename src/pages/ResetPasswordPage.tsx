@@ -6,7 +6,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { notify } from "../lib/notify";
 import { CUSTOMER_MESSAGES, notifyAppError } from "../lib/errorHandling";
-import { Lock, Eye, EyeOff, ArrowRight } from "lucide-react";
+import { Lock, Eye, EyeOff, ArrowRight, ShieldAlert } from "lucide-react";
 import { motion } from "motion/react";
 import { cn } from "../lib/utils";
 import { Logo } from "../components/ui/Logo";
@@ -27,6 +27,7 @@ export default function ResetPasswordPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [isRevertMode, setIsRevertMode] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -35,6 +36,10 @@ export default function ResetPasswordPage() {
       const hashParams = new URLSearchParams(window.location.hash.replace('#', '?'));
       const searchParams = new URLSearchParams(window.location.search);
       const errorDesc = hashParams.get("error_description") || searchParams.get("error_description");
+
+      if (searchParams.get("security") === "revert") {
+        setIsRevertMode(true);
+      }
 
       if (errorDesc) {
         notifyAppError(
@@ -69,13 +74,41 @@ export default function ResetPasswordPage() {
 
     setIsLoading(true);
     try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData?.session?.access_token;
+
       const { error } = await supabase.auth.updateUser({
         password: data.password,
       });
 
       if (error) throw error;
 
-      notify.success("Password successfully updated!");
+      // Send password-changed confirmation + revert email (non-blocking for user UX)
+      const latestSession = accessToken
+        ? accessToken
+        : (await supabase.auth.getSession()).data?.session?.access_token;
+
+      if (latestSession) {
+        await fetch("/api/auth/password-changed-notify", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${latestSession}`,
+          },
+          body: JSON.stringify({
+            redirectTo: `${window.location.origin}/reset-password?security=revert`,
+            revokeAllSessions: isRevertMode,
+          }),
+        }).catch(() => {});
+      }
+
+      if (isRevertMode) {
+        await supabase.auth.signOut({ scope: "global" }).catch(() => {});
+        notify.success("Password updated and all other devices have been signed out.");
+      } else {
+        notify.success("Password successfully updated!");
+      }
+
       navigate("/login", { replace: true });
     } catch (error: any) {
       notifyAppError(error, {
@@ -102,8 +135,19 @@ export default function ResetPasswordPage() {
         <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-[#D96A27] to-[#f49c64]"></div>
 
         <div className="p-8 sm:p-10">
+          {isRevertMode && (
+            <div className="mb-6 flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-left">
+              <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <p className="text-[13px] font-medium leading-relaxed text-red-800">
+                Security recovery: choose a new password below. Updating your password will immediately sign out all other devices.
+              </p>
+            </div>
+          )}
+
           <div className="text-center mb-8">
-            <h2 className="text-2xl font-bold text-[#1A1A1A] mb-2 tracking-tight">Set New Password</h2>
+            <h2 className="text-2xl font-bold text-[#1A1A1A] mb-2 tracking-tight">
+              {isRevertMode ? "Secure Your Account" : "Set New Password"}
+            </h2>
             <p className="text-[#666] text-[15px] font-medium leading-relaxed">
               Please enter your new password below.
             </p>

@@ -127,6 +127,8 @@ export type ResendEmailEventType =
   | 'order_cancelled'
   | 'welcome'
   | 'email_verification'
+  | 'password_reset'
+  | 'password_changed'
   | 'seller_new_order'
   | 'admin_new_order';
 
@@ -141,6 +143,8 @@ export const RESEND_TEMPLATE_ENV_KEYS: Record<ResendEmailEventType, string> = {
   order_cancelled: 'RESEND_ORDER_CANCELLED_TEMPLATE_ID',
   welcome: 'RESEND_WELCOME_TEMPLATE_ID',
   email_verification: 'RESEND_EMAIL_VERIFICATION_TEMPLATE_ID',
+  password_reset: 'RESEND_PASSWORD_RESET_TEMPLATE_ID',
+  password_changed: 'RESEND_PASSWORD_CHANGED_TEMPLATE_ID',
   seller_new_order: 'RESEND_SELLER_NEW_ORDER_TEMPLATE_ID',
   admin_new_order: 'RESEND_ADMIN_NEW_ORDER_TEMPLATE_ID'
 };
@@ -364,6 +368,27 @@ export async function resolveResendTemplateId(eventType: ResendEmailEventType): 
           a.includes('confirm-your-email') ||
           (n.includes('confirm') && n.includes('email')) ||
           (n.includes('verification') && n.includes('email'))
+        );
+      },
+      password_reset: (t) => {
+        const a = (t.alias || '').toLowerCase();
+        const n = (t.name || '').toLowerCase();
+        return (
+          a.includes('password-reset') ||
+          a.includes('reset-password') ||
+          a.includes('forgot-password') ||
+          a.includes('password_reset') ||
+          (n.includes('password') && (n.includes('reset') || n.includes('forgot') || n.includes('recover')))
+        );
+      },
+      password_changed: (t) => {
+        const a = (t.alias || '').toLowerCase();
+        const n = (t.name || '').toLowerCase();
+        return (
+          a.includes('password-changed') ||
+          a.includes('password_changed') ||
+          a.includes('password-updated') ||
+          (n.includes('password') && (n.includes('changed') || n.includes('updated')))
         );
       },
       order_confirmation: (t) => {
@@ -5714,3 +5739,558 @@ export async function sendAdminNewOrderEmailForOrder(
     }
   }
 }
+
+/**
+ * 11. BRANDED PASSWORD RESET EMAIL TEMPLATE & SENDER
+ *
+ * Loads `/email-templates/password-reset.html` (with safe inline HTML fallback),
+ * validates & escapes all dynamic values, and dispatches via Resend (using an optional
+ * published Resend Dashboard template if configured/discovered).
+ */
+export function buildPasswordResetEmailHtml(params: {
+  resetUrl: string;
+  firstName?: string;
+  email?: string;
+}): { subject: string; html: string; text: string } {
+  const rawUrl = String(params.resetUrl || '').trim();
+  const safeResetHref = /^https?:\/\//i.test(rawUrl)
+    ? escapeHtml(rawUrl)
+    : 'https://odamarket.co.ke/forgot-password';
+  const cleanFirstName = String(params.firstName || '').trim();
+  const greetingText = cleanFirstName ? `Hello ${cleanFirstName},` : 'Hello,';
+  const greetingHtml = cleanFirstName ? `Hello <strong>${escapeHtml(cleanFirstName)}</strong>,` : 'Hello,';
+  const subject = 'Reset Your ODA Market Password';
+
+  const text = [
+    greetingText,
+    '',
+    'We received a request to reset the password for your ODA Market account.',
+    '',
+    'Click the link below to set a new password:',
+    /^https?:\/\//i.test(rawUrl) ? rawUrl : 'https://odamarket.co.ke/forgot-password',
+    '',
+    'This link is valid for 1 hour and can only be used once.',
+    'If you did not request a password reset, you can safely ignore this email. Your password will remain unchanged.',
+    '',
+    'Need help? Contact us at info@odamarket.co.ke',
+    '',
+    'Team ODA Market'
+  ].join('\n');
+
+  const publicSiteUrl = (
+    process.env.PUBLIC_SITE_URL ||
+    process.env.APP_URL ||
+    process.env.VITE_APP_URL ||
+    'https://odamarket.co.ke'
+  ).replace(/\/$/, '');
+  const safeSiteUrl = /^https?:\/\//i.test(publicSiteUrl)
+    ? escapeHtml(publicSiteUrl)
+    : 'https://odamarket.co.ke';
+  const safeLogoUrl = /^https?:\/\//i.test(publicSiteUrl)
+    ? escapeHtml(`${publicSiteUrl}/images/oda-logo.png.jpeg`)
+    : 'https://odamarket.co.ke/images/oda-logo.png.jpeg';
+
+  try {
+    const templatePath = path.join(process.cwd(), 'email-templates', 'password-reset.html');
+    if (fs.existsSync(templatePath)) {
+      let html = fs.readFileSync(templatePath, 'utf8');
+      html = html.replace(/\{\{\s*\.ConfirmationURL\s*\}\}/g, () => safeResetHref);
+      if (cleanFirstName) {
+        html = html.replace(/>\s*Hello,\s*</, () => `>${greetingHtml}<`);
+      }
+      if (safeSiteUrl !== 'https://odamarket.co.ke') {
+        html = html.replace(/https:\/\/odamarket\.co\.ke\/images\/oda-logo\.png\.jpeg/g, () => safeLogoUrl);
+        html = html.replace(/href="https:\/\/odamarket\.co\.ke"/g, () => `href="${safeSiteUrl}"`);
+      }
+      return { subject, html, text };
+    }
+  } catch (err) {
+    console.warn('[PasswordResetEmail] Could not load template file from disk, using inline fallback:', err);
+  }
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reset Your ODA Market Password</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #FAF5EC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #FAF5EC;">
+    <tr>
+      <td align="center" style="padding: 40px 15px;">
+        <table border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 580px; background-color: #FFFFFF; border-radius: 16px; overflow: hidden; border: 1px solid #E8DCC9;">
+          <tr><td style="height: 6px; background: linear-gradient(90deg, #D96A27 0%, #F49C64 100%);"></td></tr>
+          <tr>
+            <td align="center" style="padding: 36px 30px 20px 30px; text-align: center;">
+              <a href="${safeSiteUrl}" target="_blank" style="text-decoration: none; display: inline-block;">
+                <img src="${safeLogoUrl}" alt="ODA Market" width="120" style="display: block; max-width: 120px; height: auto; margin: 0 auto 10px auto; border-radius: 10px;" />
+                <h1 style="margin: 0; color: #D96A27; font-size: 28px; font-weight: 800;">ODA MARKET</h1>
+              </a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 0 40px 36px 40px;">
+              <div style="background-color: #FFFDF8; border: 1px solid #E8DCC9; border-radius: 12px; padding: 24px; margin-bottom: 28px;">
+                <h2 style="margin: 0 0 12px 0; color: #3A2418; font-size: 22px; font-weight: 800;">Reset your password</h2>
+                <p style="margin: 0 0 12px 0; color: #4B5563; font-size: 15px; line-height: 1.6;">${greetingHtml}</p>
+                <p style="margin: 0; color: #4B5563; font-size: 15px; line-height: 1.6;">We received a request to reset the password for your <strong>ODA Market</strong> account. Click the button below to choose a new password.</p>
+              </div>
+              <table border="0" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom: 28px;">
+                <tr>
+                  <td align="center">
+                    <a href="${safeResetHref}" target="_blank" style="display: inline-block; padding: 16px 40px; font-size: 16px; font-weight: 700; color: #FFFFFF; text-decoration: none; border-radius: 12px; background-color: #D96A27;">Reset Password &rarr;</a>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin: 0 0 8px 0; color: #6B7280; font-size: 13px;">Or copy and paste this link into your browser:</p>
+              <div style="background-color: #FAF5EC; border: 1px solid #E8DCC9; border-radius: 8px; padding: 12px 14px; margin-bottom: 20px; word-break: break-all;">
+                <a href="${safeResetHref}" target="_blank" style="color: #D96A27; font-size: 12px; text-decoration: underline;">${safeResetHref}</a>
+              </div>
+              <p style="margin: 0; color: #9CA3AF; font-size: 12px; line-height: 1.6;">This link expires in 1 hour. If you did not request a password reset, you can safely ignore this email.</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color: #FAF5EC; padding: 20px 30px; text-align: center; border-top: 1px solid #E8DCC9;">
+              <p style="margin: 0; color: #8B857D; font-size: 12px;">&copy; 2026 ODA Market &bull; Nairobi, Kenya &bull; <a href="mailto:info@odamarket.co.ke" style="color: #D96A27; text-decoration: none;">info@odamarket.co.ke</a></p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, html, text };
+}
+
+export async function sendPasswordResetEmail(params: {
+  email: string;
+  resetUrl: string;
+  firstName?: string;
+  userId?: string;
+}): Promise<SendOrderEmailResult> {
+  const { email, resetUrl, firstName = '' } = params;
+  if (!isValidCustomerEmail(email)) {
+    return { success: false, error: 'Invalid recipient email address' };
+  }
+  if (!/^https?:\/\//i.test(String(resetUrl || '').trim())) {
+    return { success: false, error: 'Invalid password reset URL' };
+  }
+
+  const normEmail = email.trim().toLowerCase();
+  const resend = getResendClient();
+  if (!resend) {
+    return { success: false, error: 'RESEND_API_KEY is not configured on server' };
+  }
+
+  const appUrl = (process.env.APP_URL || process.env.VITE_APP_URL || 'https://odamarket.co.ke').replace(/\/$/, '');
+  const resolvedFirstName = firstName.trim();
+  const recipientHash = crypto.createHash('sha256').update(normEmail).digest('hex').slice(0, 12);
+  const idempotencyKey = `oda-pwd-reset-${recipientHash}-${Date.now()}`;
+  const fromSender = resolveTeamOdaFromEmail();
+
+  // 1. Prefer a published Resend Dashboard template if explicitly configured or auto-matched
+  try {
+    const templateId = await resolveResendTemplateId('password_reset');
+    if (templateId) {
+      const tplRes = await dispatchResendTemplateEmail({
+        templateIdOrAlias: templateId,
+        to: normEmail,
+        defaultSubject: 'Reset Your ODA Market Password',
+        defaultFrom: fromSender,
+        stringVariables: {
+          ConfirmationURL: resetUrl,
+          confirmation_url: resetUrl,
+          reset_url: resetUrl,
+          resetUrl: resetUrl,
+          action_url: resetUrl,
+          actionUrl: resetUrl,
+          first_name: resolvedFirstName || 'Customer',
+          firstName: resolvedFirstName || 'Customer',
+          name: resolvedFirstName || 'Customer',
+          customer_name: resolvedFirstName || 'Customer',
+          email: normEmail,
+          app_url: appUrl,
+          login_url: `${appUrl}/login`,
+          support_email: 'info@odamarket.co.ke'
+        },
+        idempotencyKey
+      });
+      if (tplRes.success) {
+        console.log(`[PasswordResetEmail] Sent via Resend Template (${tplRes.templateId}) to ${normEmail}`);
+        return {
+          success: true,
+          resendId: tplRes.resendId,
+          templateId: tplRes.templateId,
+          recipient: normEmail,
+          sentAt: new Date().toISOString()
+        };
+      }
+      console.warn(`[PasswordResetEmail] Resend template dispatch failed, falling back to local HTML template: ${tplRes.error}`);
+    }
+  } catch (tplErr: any) {
+    console.warn('[PasswordResetEmail] Resend template lookup warning, using local HTML template:', tplErr?.message);
+  }
+
+  // 2. Send the branded HTML template from /email-templates/password-reset.html via Resend
+  const { subject, html, text } = buildPasswordResetEmailHtml({
+    resetUrl,
+    firstName: resolvedFirstName,
+    email: normEmail
+  });
+
+  try {
+    let activeClient = getResendClient() || resend;
+    let activeKey = getActiveResendApiKey();
+    let sendRes = await activeClient.emails.send(
+      {
+        from: fromSender,
+        to: [normEmail],
+        replyTo: 'info@odamarket.co.ke',
+        subject,
+        html,
+        text
+      },
+      { idempotencyKey }
+    );
+
+    while (sendRes.error && isUnverifiedDomainOrRestrictedKeyError(sendRes.error)) {
+      const switched = markResendApiKeyRejected(activeKey, sendRes.error.message);
+      if (!switched) break;
+      const nextClient = getResendClient();
+      if (!nextClient) break;
+      activeClient = nextClient;
+      activeKey = getActiveResendApiKey();
+      sendRes = await activeClient.emails.send(
+        {
+          from: fromSender,
+          to: [normEmail],
+          replyTo: 'info@odamarket.co.ke',
+          subject,
+          html,
+          text
+        },
+        { idempotencyKey }
+      );
+    }
+
+    if (sendRes.error) {
+      console.error(`[PasswordResetEmail] Failed sending password reset email to ${normEmail}: ${sendRes.error.message}`);
+      return {
+        success: false,
+        recipient: normEmail,
+        error: sendRes.error.message
+      };
+    }
+
+    console.log(`[PasswordResetEmail] Sent branded password reset email to ${normEmail} (ID: ${sendRes.data?.id})`);
+    return {
+      success: true,
+      resendId: sendRes.data?.id,
+      recipient: normEmail,
+      sentAt: new Date().toISOString()
+    };
+  } catch (err: any) {
+    console.error(`[PasswordResetEmail] Unexpected error sending password reset email to ${normEmail}:`, err?.message);
+    return {
+      success: false,
+      recipient: normEmail,
+      error: err?.message || 'Unexpected email delivery error'
+    };
+  }
+}
+
+/**
+ * 12. BRANDED PASSWORD CHANGED CONFIRMATION EMAIL WITH SECURE REVERT ACTION
+ *
+ * Sent immediately after a user changes or resets their password. Includes a
+ * one-time Supabase recovery link so the account owner can revert access,
+ * set a new password, and sign out all other devices if they did not make the change.
+ */
+export function buildPasswordChangedEmailHtml(params: {
+  email: string;
+  revertUrl: string;
+  firstName?: string;
+  changedAt?: string;
+}): { subject: string; html: string; text: string } {
+  const rawRevertUrl = String(params.revertUrl || '').trim();
+  const safeRevertHref = /^https?:\/\//i.test(rawRevertUrl)
+    ? escapeHtml(rawRevertUrl)
+    : 'https://odamarket.co.ke/forgot-password';
+  const cleanEmail = String(params.email || '').trim();
+  const safeAccountEmail = escapeHtml(cleanEmail || 'Your ODA Market account');
+  const cleanFirstName = String(params.firstName || '').trim();
+  const greetingText = cleanFirstName ? `Hello ${cleanFirstName},` : 'Hello,';
+  const greetingHtml = cleanFirstName ? `Hello <strong>${escapeHtml(cleanFirstName)}</strong>,` : 'Hello,';
+  const rawChangedAt =
+    String(params.changedAt || '').trim() ||
+    `${new Date().toLocaleString('en-KE', {
+      timeZone: 'Africa/Nairobi',
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    })} (EAT)`;
+  const safeChangedAt = escapeHtml(rawChangedAt);
+  const subject = 'Your ODA Market Password Was Changed';
+
+  const text = [
+    greetingText,
+    '',
+    'This is a confirmation that the password for your ODA Market account was just changed.',
+    '',
+    `Account: ${cleanEmail || 'Your ODA Market account'}`,
+    `Changed on: ${rawChangedAt}`,
+    '',
+    "Didn't change your password?",
+    'Click the link below right away to secure your account, set a new password, and sign out all other devices (expires in 1 hour):',
+    /^https?:\/\//i.test(rawRevertUrl) ? rawRevertUrl : 'https://odamarket.co.ke/forgot-password',
+    '',
+    'Was this you? No further action is needed.',
+    '',
+    'Need immediate help? Contact info@odamarket.co.ke',
+    '',
+    'Team ODA Market'
+  ].join('\n');
+
+  const publicSiteUrl = (
+    process.env.PUBLIC_SITE_URL ||
+    process.env.APP_URL ||
+    process.env.VITE_APP_URL ||
+    'https://odamarket.co.ke'
+  ).replace(/\/$/, '');
+  const safeSiteUrl = /^https?:\/\//i.test(publicSiteUrl)
+    ? escapeHtml(publicSiteUrl)
+    : 'https://odamarket.co.ke';
+  const safeLogoUrl = /^https?:\/\//i.test(publicSiteUrl)
+    ? escapeHtml(`${publicSiteUrl}/images/oda-logo.png.jpeg`)
+    : 'https://odamarket.co.ke/images/oda-logo.png.jpeg';
+
+  try {
+    const templatePath = path.join(process.cwd(), 'email-templates', 'password-changed.html');
+    if (fs.existsSync(templatePath)) {
+      let html = fs.readFileSync(templatePath, 'utf8');
+      html = html.replace(/\{\{\s*\.RevertURL\s*\}\}/g, () => safeRevertHref);
+      html = html.replace(/\{\{\s*\.ConfirmationURL\s*\}\}/g, () => safeRevertHref);
+      html = html.replace(/\{\{\s*\.AccountEmail\s*\}\}/g, () => safeAccountEmail);
+      html = html.replace(/\{\{\s*\.ChangedAt\s*\}\}/g, () => safeChangedAt);
+      if (cleanFirstName) {
+        html = html.replace(/>\s*Hello,\s*</, () => `>${greetingHtml}<`);
+      }
+      if (safeSiteUrl !== 'https://odamarket.co.ke') {
+        html = html.replace(/https:\/\/odamarket\.co\.ke\/images\/oda-logo\.png\.jpeg/g, () => safeLogoUrl);
+        html = html.replace(/href="https:\/\/odamarket\.co\.ke"/g, () => `href="${safeSiteUrl}"`);
+      }
+      return { subject, html, text };
+    }
+  } catch (err) {
+    console.warn('[PasswordChangedEmail] Could not load template file from disk, using inline fallback:', err);
+  }
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Your ODA Market Password Was Changed</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #FAF5EC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #FAF5EC;">
+    <tr>
+      <td align="center" style="padding: 40px 15px;">
+        <table border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 580px; background-color: #FFFFFF; border-radius: 16px; overflow: hidden; border: 1px solid #E8DCC9;">
+          <tr><td style="height: 6px; background: linear-gradient(90deg, #D96A27 0%, #F49C64 100%);"></td></tr>
+          <tr>
+            <td align="center" style="padding: 36px 30px 20px 30px; text-align: center;">
+              <a href="${safeSiteUrl}" target="_blank" style="text-decoration: none; display: inline-block;">
+                <img src="${safeLogoUrl}" alt="ODA Market" width="120" style="display: block; max-width: 120px; height: auto; margin: 0 auto 10px auto; border-radius: 10px;" />
+                <h1 style="margin: 0; color: #D96A27; font-size: 28px; font-weight: 800;">ODA MARKET</h1>
+              </a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 0 40px 36px 40px;">
+              <div style="background-color: #F0FDF4; border: 1px solid #BBF7D0; border-radius: 12px; padding: 20px; margin-bottom: 22px; text-align: center;">
+                <h2 style="margin: 0 0 6px 0; color: #166534; font-size: 21px; font-weight: 800;">Password changed successfully</h2>
+                <p style="margin: 0; color: #15803D; font-size: 14px;">Your ODA Market account password has been updated.</p>
+              </div>
+              <p style="margin: 0 0 12px 0; color: #3A2418; font-size: 15px;">${greetingHtml}</p>
+              <p style="margin: 0 0 18px 0; color: #4B5563; font-size: 15px; line-height: 1.6;">Account: <strong>${safeAccountEmail}</strong><br />Changed on: <strong>${safeChangedAt}</strong></p>
+              <div style="background-color: #FEF2F2; border: 1px solid #FECACA; border-radius: 12px; padding: 20px; margin-bottom: 20px; text-align: center;">
+                <h3 style="margin: 0 0 8px 0; color: #991B1B; font-size: 16px; font-weight: 800;">Didn&rsquo;t change your password?</h3>
+                <p style="margin: 0 0 14px 0; color: #7F1D1D; font-size: 13px; line-height: 1.55;">Click below to revert access, set a new password, and sign out all other devices.</p>
+                <a href="${safeRevertHref}" target="_blank" style="display: inline-block; padding: 14px 28px; font-size: 15px; font-weight: 700; color: #FFFFFF; text-decoration: none; border-radius: 10px; background-color: #DC2626;">I Didn&rsquo;t Do This &mdash; Secure Account &rarr;</a>
+              </div>
+              <p style="margin: 0; color: #6B7280; font-size: 12px;">Was this you? No further action is needed.</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color: #FAF5EC; padding: 20px 30px; text-align: center; border-top: 1px solid #E8DCC9;">
+              <p style="margin: 0; color: #8B857D; font-size: 12px;">&copy; 2026 ODA Market &bull; Nairobi, Kenya &bull; <a href="mailto:info@odamarket.co.ke" style="color: #D96A27; text-decoration: none;">info@odamarket.co.ke</a></p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, html, text };
+}
+
+export async function sendPasswordChangedEmail(params: {
+  email: string;
+  revertUrl: string;
+  firstName?: string;
+  changedAt?: string;
+}): Promise<SendOrderEmailResult> {
+  const { email, revertUrl, firstName = '', changedAt } = params;
+  if (!isValidCustomerEmail(email)) {
+    return { success: false, error: 'Invalid recipient email address' };
+  }
+  if (!/^https?:\/\//i.test(String(revertUrl || '').trim())) {
+    return { success: false, error: 'Invalid account recovery URL' };
+  }
+
+  const normEmail = email.trim().toLowerCase();
+  const resend = getResendClient();
+  if (!resend) {
+    return { success: false, error: 'RESEND_API_KEY is not configured on server' };
+  }
+
+  const appUrl = (process.env.APP_URL || process.env.VITE_APP_URL || 'https://odamarket.co.ke').replace(/\/$/, '');
+  const resolvedFirstName = firstName.trim();
+  const resolvedChangedAt =
+    changedAt ||
+    `${new Date().toLocaleString('en-KE', {
+      timeZone: 'Africa/Nairobi',
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    })} (EAT)`;
+  const recipientHash = crypto.createHash('sha256').update(normEmail).digest('hex').slice(0, 12);
+  const idempotencyKey = `oda-pwd-changed-${recipientHash}-${Date.now()}`;
+  const fromSender = resolveTeamOdaFromEmail();
+
+  // 1. Prefer a published Resend Dashboard template if configured or auto-discovered
+  try {
+    const templateId = await resolveResendTemplateId('password_changed');
+    if (templateId) {
+      const tplRes = await dispatchResendTemplateEmail({
+        templateIdOrAlias: templateId,
+        to: normEmail,
+        defaultSubject: 'Your ODA Market Password Was Changed',
+        defaultFrom: fromSender,
+        stringVariables: {
+          RevertURL: revertUrl,
+          revert_url: revertUrl,
+          revertUrl: revertUrl,
+          ConfirmationURL: revertUrl,
+          confirmation_url: revertUrl,
+          action_url: revertUrl,
+          AccountEmail: normEmail,
+          account_email: normEmail,
+          email: normEmail,
+          ChangedAt: resolvedChangedAt,
+          changed_at: resolvedChangedAt,
+          first_name: resolvedFirstName || 'Customer',
+          firstName: resolvedFirstName || 'Customer',
+          name: resolvedFirstName || 'Customer',
+          app_url: appUrl,
+          login_url: `${appUrl}/login`,
+          support_email: 'info@odamarket.co.ke'
+        },
+        idempotencyKey
+      });
+      if (tplRes.success) {
+        console.log(`[PasswordChangedEmail] Sent via Resend Template (${tplRes.templateId}) to ${normEmail}`);
+        return {
+          success: true,
+          resendId: tplRes.resendId,
+          templateId: tplRes.templateId,
+          recipient: normEmail,
+          sentAt: new Date().toISOString()
+        };
+      }
+      console.warn(`[PasswordChangedEmail] Resend template dispatch failed, falling back to local HTML template: ${tplRes.error}`);
+    }
+  } catch (tplErr: any) {
+    console.warn('[PasswordChangedEmail] Resend template lookup warning, using local HTML template:', tplErr?.message);
+  }
+
+  // 2. Send branded HTML template from /email-templates/password-changed.html via Resend
+  const { subject, html, text } = buildPasswordChangedEmailHtml({
+    email: normEmail,
+    revertUrl,
+    firstName: resolvedFirstName,
+    changedAt: resolvedChangedAt
+  });
+
+  try {
+    let activeClient = getResendClient() || resend;
+    let activeKey = getActiveResendApiKey();
+    let sendRes = await activeClient.emails.send(
+      {
+        from: fromSender,
+        to: [normEmail],
+        replyTo: 'info@odamarket.co.ke',
+        subject,
+        html,
+        text
+      },
+      { idempotencyKey }
+    );
+
+    while (sendRes.error && isUnverifiedDomainOrRestrictedKeyError(sendRes.error)) {
+      const switched = markResendApiKeyRejected(activeKey, sendRes.error.message);
+      if (!switched) break;
+      const nextClient = getResendClient();
+      if (!nextClient) break;
+      activeClient = nextClient;
+      activeKey = getActiveResendApiKey();
+      sendRes = await activeClient.emails.send(
+        {
+          from: fromSender,
+          to: [normEmail],
+          replyTo: 'info@odamarket.co.ke',
+          subject,
+          html,
+          text
+        },
+        { idempotencyKey }
+      );
+    }
+
+    if (sendRes.error) {
+      console.error(`[PasswordChangedEmail] Failed sending password changed email to ${normEmail}: ${sendRes.error.message}`);
+      return {
+        success: false,
+        recipient: normEmail,
+        error: sendRes.error.message
+      };
+    }
+
+    console.log(`[PasswordChangedEmail] Sent branded password changed email to ${normEmail} (ID: ${sendRes.data?.id})`);
+    return {
+      success: true,
+      resendId: sendRes.data?.id,
+      recipient: normEmail,
+      sentAt: new Date().toISOString()
+    };
+  } catch (err: any) {
+    console.error(`[PasswordChangedEmail] Unexpected error sending password changed email to ${normEmail}:`, err?.message);
+    return {
+      success: false,
+      recipient: normEmail,
+      error: err?.message || 'Unexpected email delivery error'
+    };
+  }
+}
+
+

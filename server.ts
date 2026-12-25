@@ -13,6 +13,7 @@ import checkoutRoutes from "./routes/checkoutRoutes.js";
 import imageRoutes from "./routes/imageRoutes.js";
 import webhookRoutes from "./routes/webhookRoutes.js";
 import debugRoutes from "./api/debugRoutes.js";
+import deliveryRoutes from "./routes/deliveryRoutes.js";
 import notificationRoutes, { startAdminOrderRealtimeWatcher } from "./routes/notificationRoutes.js";
 import rateLimit from "express-rate-limit";
 import { apiErrorMiddleware, sendSafeApiError } from "./routes/apiErrorHandler.js";
@@ -109,6 +110,9 @@ async function startServer() {
 
   // In-App Notification Routes
   app.use("/api/notifications", notificationRoutes);
+
+  // Parcel Pickup & Delivery Personnel Routes
+  app.use("/api/delivery", deliveryRoutes);
 
   // AI Routes
   app.use("/api/ai", aiRoutes);

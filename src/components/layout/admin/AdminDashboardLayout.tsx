@@ -50,9 +50,12 @@ export default function AdminDashboardLayout() {
 
   const role = profile.role || 'customer';
 
-  // Prevent regular users from accessing admin
+  // Prevent non-admin users from accessing admin
   if (role === 'customer' || role === 'buyer') {
     return <Navigate to="/" replace />;
+  }
+  if (role === 'delivery_personnel') {
+    return <Navigate to="/delivery/dashboard" replace />;
   }
 
   // If supplier, maybe redirect to supplier dashboard if they hit /admin/dashboard exactly

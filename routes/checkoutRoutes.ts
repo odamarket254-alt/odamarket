@@ -492,7 +492,7 @@ export async function initiatePayHeroForOrder(params: {
  */
 router.post("/", async (req, res) => {
   try {
-    const { items, shippingDetails, contactDetails, paymentMethod, deliveryMethod, existingOrderId } = req.body;
+    const { items, shippingDetails, contactDetails, paymentMethod, deliveryMethod, pickupPointId, existingOrderId } = req.body;
 
     const authHeader = req.headers.authorization;
     if (!authHeader) {
@@ -566,11 +566,32 @@ router.post("/", async (req, res) => {
       });
     }
 
-    // 2. Derive delivery fee and total
+    // 2. Derive delivery fee, optional pickup point, and total
     const validDeliveryMethod =
       deliveryMethod === "express" || deliveryMethod === "pickup" ? deliveryMethod : "standard";
     const deliveryFee = validDeliveryMethod === "express" ? 250 : 0;
     const finalTotal = totalAmount + deliveryFee;
+
+    let validatedPickupPointId: string | null = null;
+    if (
+      validDeliveryMethod === "pickup" &&
+      typeof pickupPointId === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pickupPointId.trim())
+    ) {
+      try {
+        const { data: hub } = await supabase
+          .from("pickup_points")
+          .select("id")
+          .eq("id", pickupPointId.trim())
+          .eq("is_active", true)
+          .maybeSingle();
+        if (hub?.id) {
+          validatedPickupPointId = hub.id;
+        }
+      } catch {
+        // Ignore if pickup_points table is not yet migrated
+      }
+    }
 
     // 3. Reuse existing unpaid order for this user if present to prevent duplicate orders
     if (existingOrderId) {
@@ -617,6 +638,7 @@ router.post("/", async (req, res) => {
           paymentMethod: paymentMethod || "M-Pesa (PayHero)",
           payment_provider: "payhero",
           deliveryMethod: validDeliveryMethod,
+          ...(validatedPickupPointId ? { pickupPointId: validatedPickupPointId } : {}),
           deliveryFee,
           orderNumber: existingOrder.order_number,
           payment_reference: paymentReference,
@@ -632,6 +654,7 @@ router.post("/", async (req, res) => {
             payment_provider: "payhero",
             payment_reference: paymentReference,
             payment_status: existingOrder.payment_status === "processing" ? "processing" : "pending",
+            ...(validatedPickupPointId ? { pickup_point_id: validatedPickupPointId } : {}),
             updated_at: new Date().toISOString(),
             notes: notesPayload
           })
@@ -685,6 +708,7 @@ router.post("/", async (req, res) => {
       paymentMethod: paymentMethod || "M-Pesa (PayHero)",
       payment_provider: "payhero",
       deliveryMethod: validDeliveryMethod,
+      ...(validatedPickupPointId ? { pickupPointId: validatedPickupPointId } : {}),
       deliveryFee,
       orderNumber,
       payment_reference: paymentReference,
@@ -701,6 +725,7 @@ router.post("/", async (req, res) => {
         payment_status: "pending",
         payment_provider: "payhero",
         payment_reference: paymentReference,
+        ...(validatedPickupPointId ? { pickup_point_id: validatedPickupPointId } : {}),
         subtotal: totalAmount,
         delivery_fee: deliveryFee,
         total: finalTotal,

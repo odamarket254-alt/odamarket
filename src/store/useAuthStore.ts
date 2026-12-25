@@ -3,7 +3,7 @@ import { User } from "@supabase/supabase-js";
 
 interface Profile {
   id: string;
-  role: "customer" | "buyer" | "seller" | "admin" | "super_admin" | "moderator" | "support_agent" | "content_manager";
+  role: "customer" | "buyer" | "seller" | "admin" | "super_admin" | "moderator" | "support_agent" | "content_manager" | "delivery_personnel";
   first_name?: string | null;
   last_name?: string | null;
   full_name?: string | null;
@@ -106,6 +106,25 @@ export const useAuthStore = create<AuthState>((set) => ({
       }).catch(() => {});
     }
     saveStoredPendingOtpChallenge(null);
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage) {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < window.sessionStorage.length; i++) {
+          const k = window.sessionStorage.key(i);
+          if (
+            k &&
+            (k.startsWith("oda_cached_profile_") ||
+              k.startsWith("oda_delivery_") ||
+              k.startsWith("oda_admin_delivery_"))
+          ) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach((k) => window.sessionStorage.removeItem(k));
+      }
+    } catch {
+      // Ignore storage errors
+    }
     set({ user: null, profile: null, pendingOtpChallenge: null });
   },
 }));

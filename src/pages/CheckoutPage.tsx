@@ -94,6 +94,25 @@ export default function CheckoutPage() {
   const [resumedOrderItems, setResumedOrderItems] = useState<any[]>([]);
   const [isLoadingResumedOrder, setIsLoadingResumedOrder] = useState<boolean>(Boolean(resumeOrderId));
   const [resumedOrderError, setResumedOrderError] = useState<string | null>(null);
+  const [pickupPoints, setPickupPoints] = useState<Array<{ id: string; name: string; code: string; city: string; address: string; operating_hours?: string }>>([]);
+  const [selectedPickupPointId, setSelectedPickupPointId] = useState<string>("");
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/delivery/pickup-points/public")
+      .then((res) => res.json())
+      .then((data) => {
+        if (!active || !data?.success || !Array.isArray(data.pickupPoints)) return;
+        setPickupPoints(data.pickupPoints);
+        if (data.pickupPoints.length > 0) {
+          setSelectedPickupPointId((prev) => prev || data.pickupPoints[0].id);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Sync activePendingOrderId with sessionStorage for browser refresh recovery
   useEffect(() => {
@@ -541,6 +560,7 @@ export default function CheckoutPage() {
             paymentMethod: 'M-Pesa (PayHero)',
             deliveryMethod,
             deliveryFee,
+            pickupPointId: deliveryMethod === 'pickup' && selectedPickupPointId ? selectedPickupPointId : undefined,
             existingOrderId: cleanExistingOrderId
           })
         });
@@ -1644,6 +1664,25 @@ export default function CheckoutPage() {
                     </div>
                   )}
                 </div>
+                {effectiveDeliveryMethod === 'pickup' && !resumedOrder && pickupPoints.length > 0 && (
+                  <div className="pt-4 border-t border-[#E5E7EB]">
+                    <label htmlFor="checkout-pickup-hub" className="block text-[13px] font-bold text-[#3A2418] mb-1.5">
+                      Select Pickup Point
+                    </label>
+                    <select
+                      id="checkout-pickup-hub"
+                      value={selectedPickupPointId}
+                      onChange={(e) => setSelectedPickupPointId(e.target.value)}
+                      className="w-full h-11 rounded-xl border border-[#E5E7EB] bg-white px-3 text-[14px] text-[#3A2418] focus:outline-none focus:border-[#C65A28]"
+                    >
+                      {pickupPoints.map((hub) => (
+                        <option key={hub.id} value={hub.id}>
+                          {hub.name} — {hub.city} ({hub.address})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             </div>
 

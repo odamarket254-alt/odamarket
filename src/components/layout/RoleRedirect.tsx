@@ -19,8 +19,10 @@ export default function RoleRedirect() {
 
   // Map roles to their respective dashboards
   let dashboardPath = `/${profile.role}/dashboard`;
-  if (profile.role === 'customer') {
+  if (profile.role === 'customer' || profile.role === 'buyer') {
     dashboardPath = '/buyer/dashboard';
+  } else if (profile.role === 'delivery_personnel') {
+    dashboardPath = '/delivery/dashboard';
   }
 
   return <Navigate to={dashboardPath} replace />;

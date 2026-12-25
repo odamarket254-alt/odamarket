@@ -10,7 +10,8 @@ import {
   UserCheck,
   Settings,
   ClipboardList,
-  Headset
+  Headset,
+  Truck
 } from "lucide-react";
 
 export interface NavItem {
@@ -129,6 +130,13 @@ export const ADMIN_NAVIGATION: NavItem[] = [
       { label: "Roles", path: "/admin/dashboard/staff/roles" },
       { label: "Permissions", path: "/admin/dashboard/staff/permissions" }
     ]
+  },
+  {
+    label: "Delivery Personnel",
+    id: "delivery_personnel",
+    path: "/admin/dashboard/delivery-personnel",
+    icon: Truck,
+    roles: ["super_admin", "manager", "admin"]
   },
   {
     label: "Settings",

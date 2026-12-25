@@ -2013,6 +2013,30 @@ router.post('/login-initiate', async (req, res) => {
       });
     }
 
+    // Check if delivery personnel account is suspended, inactive, or pending approval
+    try {
+      const { data: dpRecord } = await supabaseAdmin
+        .from('delivery_personnel')
+        .select('id, status, is_approved')
+        .eq('user_id', authenticatedUser.id)
+        .maybeSingle();
+
+      if (dpRecord) {
+        if (dpRecord.status === 'suspended' || dpRecord.status === 'inactive') {
+          return res.status(403).json({
+            error: `Your delivery personnel account is ${dpRecord.status}. Please contact an ODA Market administrator.`
+          });
+        }
+        if (!dpRecord.is_approved || dpRecord.status !== 'active') {
+          return res.status(403).json({
+            error: 'Your delivery personnel account is awaiting administrator approval before sign-in.'
+          });
+        }
+      }
+    } catch {
+      // Ignore if delivery_personnel table is not yet created
+    }
+
     // Look up user profile for email / first_name
     const { data: profileData } = await supabaseAdmin
       .from('profiles')
@@ -2239,12 +2263,39 @@ router.post('/login-verify-otp', async (req, res) => {
       .eq('id', record.user_id)
       .maybeSingle();
 
+    let resolvedProfile = profileData ? { ...profileData } : null;
+    try {
+      const { data: dpRecord } = await supabaseAdmin
+        .from('delivery_personnel')
+        .select('id, status, is_approved, pickup_point_id')
+        .eq('user_id', record.user_id)
+        .maybeSingle();
+      if (dpRecord || userData?.user?.app_metadata?.role === 'delivery_personnel') {
+        if (dpRecord && (dpRecord.status === 'suspended' || dpRecord.status === 'inactive' || !dpRecord.is_approved)) {
+          return res.status(403).json({
+            error: 'This delivery personnel account is not active or approved.'
+          });
+        }
+        resolvedProfile = {
+          ...(resolvedProfile || { id: record.user_id, email: userData?.user?.email || record.email }),
+          role: 'delivery_personnel'
+        };
+      }
+    } catch {
+      if (userData?.user?.app_metadata?.role === 'delivery_personnel') {
+        resolvedProfile = {
+          ...(resolvedProfile || { id: record.user_id, email: userData?.user?.email || record.email }),
+          role: 'delivery_personnel'
+        };
+      }
+    }
+
     return res.status(200).json({
       success: true,
       verified: true,
       session: sessionTokens,
       user: userData?.user || null,
-      profile: profileData || null
+      profile: resolvedProfile
     });
   } catch (err: any) {
     return sendSafeApiError(res, err, {

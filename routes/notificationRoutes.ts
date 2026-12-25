@@ -341,13 +341,11 @@ async function notifyAdminForPaidOrderRecord(
   if (!customerName && ord.user_id) {
     const { data: custProf } = await supabase
       .from('profiles')
-      .select('full_name, first_name, last_name')
+      .select('first_name, last_name')
       .eq('id', ord.user_id)
       .maybeSingle();
     if (custProf) {
-      customerName =
-        custProf.full_name ||
-        [custProf.first_name, custProf.last_name].filter(Boolean).join(' ').trim();
+      customerName = [custProf.first_name, custProf.last_name].filter(Boolean).join(' ').trim();
     }
   }
   customerName = customerName || 'Customer';

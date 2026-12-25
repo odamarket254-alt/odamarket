@@ -5,6 +5,7 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 import { logEmailDiagnostics } from './src/lib/emailDiagnostics.js';
+import { ensureOrderPickupVerificationCode } from './routes/pickupCodeService.js';
 
 // Lazy initialized Resend client with automatic failover if a domain-restricted key (e.g. old Vercel Integration key) fails
 let resendClient: Resend | null = null;
@@ -180,6 +181,10 @@ export interface OrderEmailData {
   orderStatus: string;
   storeName?: string;
   trackingUrl: string;
+  pickupCode?: string;
+  pickupPointName?: string;
+  pickupPointAddress?: string;
+  pickupPointHours?: string;
 }
 
 export interface SendOrderEmailResult {
@@ -1015,7 +1020,13 @@ export function buildOrderTemplateVariables(
     shop_url: `${appUrl}/products`,
     login_url: `${appUrl}/login`,
     support_email: 'info@odamarket.co.ke',
-    support_phone: '0792867386'
+    support_phone: '0792867386',
+    pickup_code: data.pickupCode || '',
+    pickupCode: data.pickupCode || '',
+    pickup_point_name: data.pickupPointName || '',
+    pickupPointName: data.pickupPointName || '',
+    pickup_point_address: data.pickupPointAddress || '',
+    pickupPointAddress: data.pickupPointAddress || ''
   };
 
   const numericVariables: Record<string, number> = {
@@ -1441,6 +1452,41 @@ async function loadOrderEmailContext(
   const resolvedSubtotal = Number(order.subtotal);
   const resolvedTotal = Number(order.total) || 0;
 
+  let pickupPointName: string | undefined;
+  let pickupPointAddress: string | undefined;
+  let pickupPointHours: string | undefined;
+  const resolvedPickupPointId = order.pickup_point_id || parsedNotes.pickupPointId || parsedNotes._pickup_meta?.pickup_point_id || null;
+  if (resolvedPickupPointId) {
+    try {
+      const { data: hub } = await supabase
+        .from('pickup_points')
+        .select('name, address, city, operating_hours')
+        .eq('id', resolvedPickupPointId)
+        .maybeSingle();
+      if (hub) {
+        pickupPointName = hub.name || undefined;
+        pickupPointAddress = [hub.address, hub.city].filter(Boolean).join(', ') || undefined;
+        pickupPointHours = hub.operating_hours || undefined;
+        if (deliveryMethod === 'pickup' && pickupPointName) {
+          deliveryAddress = pickupPointAddress ? `${pickupPointName} — ${pickupPointAddress}` : pickupPointName;
+        }
+      }
+    } catch {
+      // Non-fatal if pickup_points table not yet created
+    }
+  }
+
+  // Generate or retrieve existing unique pickup verification code once paid (returns null if unpaid/cancelled/collected)
+  let pickupCode: string | undefined;
+  try {
+    const codeRes = await ensureOrderPickupVerificationCode(supabase, order);
+    if (codeRes.pickupCode) {
+      pickupCode = codeRes.pickupCode;
+    }
+  } catch {
+    // Non-fatal safeguard
+  }
+
   const emailData: OrderEmailData = {
     customerName,
     customerEmail: buyerEmail || '',
@@ -1461,7 +1507,11 @@ async function loadOrderEmailContext(
     paymentReference: order.mpesa_receipt_number || parsedNotes.mpesa_receipt_number || order.payment_reference || parsedNotes.paymentReference,
     orderStatus: order.status || 'pending',
     storeName: 'ODA Market Verified Fulfillment',
-    trackingUrl
+    trackingUrl,
+    pickupCode,
+    pickupPointName,
+    pickupPointAddress,
+    pickupPointHours
   };
 
   return { order, parsedNotes, emailData, rawItems: rawItems || [] };
@@ -1675,6 +1725,15 @@ export function buildOrderEmailPlainText(
     `Delivery Address: ${data.deliveryAddress || 'Nairobi, Kenya'}`,
     `Recipient: ${data.recipientName || data.customerName}`,
     ...(data.customerPhone ? [`Phone: ${data.customerPhone}`] : []),
+    ...(data.pickupCode ? [
+      ``,
+      `PARCEL PICKUP VERIFICATION`,
+      `------------------------------------------------------------`,
+      `Pickup Verification Code: ${data.pickupCode}`,
+      ...(data.pickupPointName ? [`Assigned Pickup Point: ${data.pickupPointName}${data.pickupPointAddress ? ` (${data.pickupPointAddress})` : ''}`] : []),
+      ...(data.pickupPointHours ? [`Operating Hours: ${data.pickupPointHours}`] : []),
+      `Important: Present this confirmation email and Pickup Verification Code to the ODA Market pickup-point attendant when collecting your parcel.`
+    ] : []),
     ``,
     `View & Track Your Order: ${data.trackingUrl}`,
     ``,
@@ -1911,6 +1970,28 @@ export function buildOrderConfirmationEmailHtml(data: OrderEmailData): string {
               </div>
             </td>
           </tr>
+          ${data.pickupCode ? `
+          <tr>
+            <td class="fluid-padding" style="padding: 0 32px 24px 32px;">
+              <div style="background-color: #FFF7ED; border: 1px solid #FDBA74; border-radius: 12px; padding: 18px 20px; text-align: center;">
+                <p style="margin: 0 0 6px 0; font-size: 11px; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #C65A28;">
+                  Parcel Pickup Verification Code
+                </p>
+                <p style="margin: 0 0 10px 0; font-size: 24px; font-weight: 800; letter-spacing: 2px; color: #3A2418; font-family: monospace;">
+                  ${data.pickupCode}
+                </p>
+                ${data.pickupPointName ? `
+                <p style="margin: 0 0 6px 0; font-size: 13px; color: #3A2418;">
+                  <strong>Pickup Location:</strong> ${data.pickupPointName}${data.pickupPointAddress ? ` &bull; ${data.pickupPointAddress}` : ''}
+                </p>
+                ` : ''}
+                <p style="margin: 0; font-size: 12px; color: #5F5A54; line-height: 1.5;">
+                  Present this order confirmation email and pickup code to our attendant for identity &amp; parcel verification upon collection.
+                </p>
+              </div>
+            </td>
+          </tr>
+          ` : ''}
           <tr>
             <td class="fluid-padding" style="padding: 0 32px 32px 32px; text-align: center;">
               <table border="0" cellpadding="0" cellspacing="0" width="100%">
@@ -2249,6 +2330,28 @@ export function buildOrderStatusEmailHtml(
               </div>
             </td>
           </tr>
+          ${data.pickupCode && (eventType === 'order_confirmed' || eventType === 'order_ready') ? `
+          <tr>
+            <td style="padding: 0 32px 24px 32px;">
+              <div style="background-color: #FFF7ED; border: 1px solid #FDBA74; border-radius: 12px; padding: 18px 20px; text-align: center;">
+                <p style="margin: 0 0 6px 0; font-size: 11px; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: #C65A28;">
+                  Parcel Pickup Verification Code
+                </p>
+                <p style="margin: 0 0 10px 0; font-size: 24px; font-weight: 800; letter-spacing: 2px; color: #3A2418; font-family: monospace;">
+                  ${data.pickupCode}
+                </p>
+                ${data.pickupPointName ? `
+                <p style="margin: 0 0 6px 0; font-size: 13px; color: #3A2418;">
+                  <strong>Pickup Location:</strong> ${data.pickupPointName}${data.pickupPointAddress ? ` &bull; ${data.pickupPointAddress}` : ''}
+                </p>
+                ` : ''}
+                <p style="margin: 0; font-size: 12px; color: #5F5A54; line-height: 1.5;">
+                  Present this email and pickup code to our attendant when collecting your parcel.
+                </p>
+              </div>
+            </td>
+          </tr>
+          ` : ''}
           <tr>
             <td align="center" style="padding: 0 32px 32px 32px;">
               <a href="${trackingUrl}" target="_blank" style="display: inline-block; padding: 16px 38px; font-size: 16px; font-weight: 700; color: #FFFFFF; text-decoration: none; border-radius: 12px; background-color: #D96A27;">

@@ -307,7 +307,15 @@ export default function LoginPage() {
       if (verifiedUser) {
         setUser(verifiedUser);
         if (resData.profile) {
-          const normalizedRole = resData.profile.role === "supplier" ? "seller" : resData.profile.role;
+          const isDeliveryMeta =
+            verifiedUser?.app_metadata?.role === "delivery_personnel" ||
+            verifiedUser?.user_metadata?.role === "delivery_personnel";
+          const normalizedRole =
+            resData.profile.role === "supplier"
+              ? "seller"
+              : resData.profile.role === "delivery_personnel" || isDeliveryMeta
+                ? "delivery_personnel"
+                : resData.profile.role;
           setProfile({ ...resData.profile, role: normalizedRole });
         } else {
           const { data: profileData } = await supabase
@@ -315,9 +323,24 @@ export default function LoginPage() {
             .select("*")
             .eq("id", verifiedUser.id)
             .maybeSingle();
+          const isDeliveryMeta =
+            verifiedUser?.app_metadata?.role === "delivery_personnel" ||
+            verifiedUser?.user_metadata?.role === "delivery_personnel";
           if (profileData) {
-            const normalizedRole = profileData.role === "supplier" ? "seller" : profileData.role;
+            const normalizedRole =
+              profileData.role === "supplier"
+                ? "seller"
+                : profileData.role === "delivery_personnel" || isDeliveryMeta
+                  ? "delivery_personnel"
+                  : profileData.role;
             setProfile({ ...profileData, role: normalizedRole });
+          } else if (isDeliveryMeta) {
+            setProfile({
+              id: verifiedUser.id,
+              email: verifiedUser.email || "",
+              full_name: verifiedUser.user_metadata?.full_name || "",
+              role: "delivery_personnel",
+            } as any);
           }
         }
       }

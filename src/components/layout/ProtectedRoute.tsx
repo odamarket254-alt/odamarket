@@ -3,7 +3,7 @@ import { useAuthStore } from "../../store/useAuthStore";
 import { Loader2 } from "lucide-react";
 
 interface ProtectedRouteProps {
-  allowedRoles: Array<"customer" | "buyer" | "seller" | "admin" | "super_admin" | "moderator" | "support_agent" | "content_manager">;
+  allowedRoles: Array<"customer" | "buyer" | "seller" | "admin" | "super_admin" | "moderator" | "support_agent" | "content_manager" | "delivery_personnel">;
 }
 
 export default function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
@@ -32,8 +32,13 @@ export default function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
    * Check if the user role is authorized to view this route
    */
   if (!allowedRoles.includes(profile.role)) {
-    // Optionally we can push them to an unauthorized page, or just redirect them to their main dashboard
-    return <Navigate to={`/${profile.role}/dashboard`} replace />;
+    let fallbackDashboard = `/${profile.role}/dashboard`;
+    if (profile.role === "customer" || profile.role === "buyer") {
+      fallbackDashboard = "/buyer/dashboard";
+    } else if (profile.role === "delivery_personnel") {
+      fallbackDashboard = "/delivery/dashboard";
+    }
+    return <Navigate to={fallbackDashboard} replace />;
   }
 
   return <Outlet />;

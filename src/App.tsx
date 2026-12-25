@@ -24,6 +24,7 @@ import { Logo } from "./components/ui/Logo";
 import RootLayout from "./components/layout/RootLayout";
 import DashboardLayout from "./components/layout/DashboardLayout";
 import AdminDashboardLayout from "./components/layout/admin/AdminDashboardLayout";
+import DeliveryDashboardLayout from "./components/layout/delivery/DeliveryDashboardLayout";
 import RoleRedirect from "./components/layout/RoleRedirect";
 import ProtectedRoute from "./components/layout/ProtectedRoute";
 
@@ -125,6 +126,14 @@ const AdminStoragePage = lazyWithRetry(() => import("./pages/admin/AdminStorageP
 const AdminNotificationsPage = lazyWithRetry(() => import("./pages/admin/AdminNotificationsPage"));
 const AdminDeveloperPage = lazyWithRetry(() => import("./pages/admin/AdminDeveloperPage"));
 const AdminAuditPage = lazyWithRetry(() => import("./pages/admin/AdminAuditPage"));
+const AdminDeliveryPersonnelPage = lazyWithRetry(() => import("./pages/admin/AdminDeliveryPersonnelPage"));
+
+// Lazy Loaded Delivery Personnel Panel Views
+const DeliveryOverviewView = lazyWithRetry(() => import("./pages/delivery/DeliveryPanelViews").then(m => ({ default: m.DeliveryOverviewView })));
+const DeliveryVerifyView = lazyWithRetry(() => import("./pages/delivery/DeliveryPanelViews").then(m => ({ default: m.DeliveryVerifyView })));
+const DeliveryOrdersListView = lazyWithRetry(() => import("./pages/delivery/DeliveryPanelViews").then(m => ({ default: m.DeliveryOrdersListView })));
+const DeliveryHistoryView = lazyWithRetry(() => import("./pages/delivery/DeliveryPanelViews").then(m => ({ default: m.DeliveryHistoryView })));
+const DeliveryProfileView = lazyWithRetry(() => import("./pages/delivery/DeliveryPanelViews").then(m => ({ default: m.DeliveryProfileView })));
 
 function LoadingFallback() {
   return (
@@ -155,6 +164,49 @@ export default function App() {
     window.addEventListener("offline", handleOffline);
     window.addEventListener("online", handleOnline);
 
+    let activeProfileFetch: { userId: string; promise: Promise<void> } | null = null;
+
+    const hydrateCachedProfileIfAvailable = (sessionUser: any): boolean => {
+      try {
+        if (typeof window === "undefined" || !sessionUser?.id) return false;
+        const cachedRaw = window.sessionStorage.getItem(`oda_cached_profile_v1:${sessionUser.id}`);
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          if (parsed && parsed.id === sessionUser.id && parsed.role) {
+            setProfile(parsed);
+            setLoading(false);
+            return true;
+          }
+        }
+        if (sessionUser?.app_metadata?.role === "delivery_personnel" || sessionUser?.user_metadata?.role === "delivery_personnel") {
+          setProfile({
+            id: sessionUser.id,
+            email: sessionUser.email || "",
+            full_name: sessionUser.user_metadata?.full_name || "",
+            role: "delivery_personnel",
+          } as any);
+          setLoading(false);
+          return true;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return false;
+    };
+
+    const runProfileFetch = (userId: string, sessionUser?: any) => {
+      if (activeProfileFetch && activeProfileFetch.userId === userId) {
+        return activeProfileFetch.promise;
+      }
+      const p = fetchProfile(userId, 3, sessionUser).finally(() => {
+        if (activeProfileFetch?.userId === userId) {
+          activeProfileFetch = null;
+        }
+      });
+      activeProfileFetch = { userId, promise: p };
+      return p;
+    };
+
     const initSession = async () => {
       try {
         const activeChallenge = loadStoredPendingOtpChallenge();
@@ -184,8 +236,9 @@ export default function App() {
             setLoading(false);
             return;
           }
-          setLoading(true);
-          fetchProfile(session.user.id);
+          const hadCache = hydrateCachedProfileIfAvailable(session.user);
+          if (!hadCache) setLoading(true);
+          void runProfileFetch(session.user.id, session.user);
         } else {
           setLoading(false);
         }
@@ -199,7 +252,7 @@ export default function App() {
     // Listen for changes on auth state (logged in, signed out, etc.)
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       const activeChallenge = loadStoredPendingOtpChallenge();
       if (activeChallenge) {
         setUser(null);
@@ -209,8 +262,12 @@ export default function App() {
       }
       setUser(session?.user ?? null);
       if (session?.user) {
-        setLoading(true);
-        fetchProfile(session.user.id);
+        if (event === "INITIAL_SESSION" && activeProfileFetch?.userId === session.user.id) {
+          return;
+        }
+        const hadCache = hydrateCachedProfileIfAvailable(session.user);
+        if (!hadCache) setLoading(true);
+        void runProfileFetch(session.user.id, session.user);
       } else {
         setProfile(null);
         setLoading(false);
@@ -225,26 +282,55 @@ export default function App() {
     };
   }, []);
 
-  const fetchProfile = async (userId: string, retries = 3) => {
+  const fetchProfile = async (userId: string, retries = 3, sessionUser?: any): Promise<void> => {
     try {
       const { data, error } = await supabase
         .from("profiles")
-        .select('*').limit(100)
+        .select('*')
         .eq("id", userId)
-        .single();
+        .maybeSingle();
 
       if (error && retries > 0 && error.code === "PGRST116") {
-        setTimeout(() => fetchProfile(userId, retries - 1), 500);
-        return;
+        await new Promise((r) => setTimeout(r, 400));
+        return fetchProfile(userId, retries - 1, sessionUser);
       }
 
       if (error) {
         logClientDeveloperError(error, { operation: "session" });
       }
 
+      const activeSessionUser = sessionUser || useAuthStore.getState().user;
+      const isDeliveryMeta =
+        activeSessionUser?.app_metadata?.role === "delivery_personnel" ||
+        activeSessionUser?.user_metadata?.role === "delivery_personnel";
+
+      let resolvedProfile: any = null;
       if (!error && data) {
-        const normalizedRole = data.role === "supplier" ? "seller" : data.role;
-        setProfile({ ...data, role: normalizedRole });
+        const normalizedRole =
+          data.role === "supplier"
+            ? "seller"
+            : data.role === "delivery_personnel" || isDeliveryMeta
+              ? "delivery_personnel"
+              : data.role;
+        resolvedProfile = { ...data, role: normalizedRole };
+      } else if (isDeliveryMeta) {
+        resolvedProfile = {
+          id: userId,
+          email: activeSessionUser?.email || "",
+          full_name: activeSessionUser?.user_metadata?.full_name || "",
+          role: "delivery_personnel",
+        };
+      }
+
+      if (resolvedProfile) {
+        setProfile(resolvedProfile);
+        try {
+          if (typeof window !== "undefined") {
+            window.sessionStorage.setItem(`oda_cached_profile_v1:${userId}`, JSON.stringify(resolvedProfile));
+          }
+        } catch {
+          // Ignore storage quota issues
+        }
       }
 
       setLoading(false);
@@ -309,6 +395,18 @@ export default function App() {
             {/* Seller Routes */}
             
 
+            {/* Delivery Personnel Routes */}
+            <Route element={<ProtectedRoute allowedRoles={["delivery_personnel"]} />}>
+              <Route path="/delivery/dashboard" element={<DeliveryDashboardLayout />}>
+                <Route index element={<DeliveryOverviewView />} />
+                <Route path="verify" element={<DeliveryVerifyView />} />
+                <Route path="pending" element={<DeliveryOrdersListView mode="pending" />} />
+                <Route path="collected" element={<DeliveryOrdersListView mode="collected" />} />
+                <Route path="history" element={<DeliveryHistoryView />} />
+                <Route path="profile" element={<DeliveryProfileView />} />
+              </Route>
+            </Route>
+
             {/* Admin Routes */}
             <Route element={<ProtectedRoute allowedRoles={["admin", "super_admin", "moderator", "support_agent", "content_manager"]} />}>
               <Route path="/admin/dashboard" element={<AdminDashboardLayout />}>
@@ -322,6 +420,7 @@ export default function App() {
                 <Route path="wholesale/:id" element={<AdminWholesaleProductFormPage />} />
                 <Route path="orders" element={<AdminOrdersPage />} />
                 <Route path="orders/:orderId" element={<AdminOrdersPage />} />
+                <Route path="delivery-personnel" element={<AdminDeliveryPersonnelPage />} />
                 <Route path="discounts" element={<AdminDiscountsPage />} />
                                 <Route path="categories" element={<AdminCategoriesPage />} />
                 <Route path="support" element={<AdminSupportPage />} />

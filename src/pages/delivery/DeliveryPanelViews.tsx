@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { supabase } from "../../lib/supabase";
 import { notify } from "../../lib/notify";
@@ -227,6 +227,7 @@ interface VerifyResponseState {
 }
 
 export function DeliveryVerifyView() {
+  const { notifyLiveUpdate } = useOutletContext<DeliveryOutletContext>();
   const [searchParams] = useSearchParams();
   const initialOrderRef = searchParams.get("orderRef") || "";
 
@@ -336,6 +337,7 @@ export function DeliveryVerifyView() {
       setOrderReference("");
       setHandoverNotes("");
       setIdentityConfirmed(false);
+      notifyLiveUpdate();
     } catch {
       notify.error("Network error completing handover.");
     } finally {
@@ -623,7 +625,7 @@ export function DeliveryVerifyView() {
 // 3 & 4. PENDING COLLECTIONS & SUCCESSFULLY COLLECTED PARCELS
 // ============================================================================
 export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected" }) {
-  const { personnel, loadingPersonnel, refreshOverview } = useOutletContext<DeliveryOutletContext>();
+  const { personnel, loadingPersonnel, liveVersion, refreshOverview } = useOutletContext<DeliveryOutletContext>();
   const cacheKey = personnel?.pickupPointId ? `oda_delivery_orders_v1:${personnel.pickupPointId}:${mode}` : "";
 
   const readOrdersCache = (): any[] | null => {
@@ -640,6 +642,7 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
   const [loading, setLoading] = useState<boolean>(() => !readOrdersCache());
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [search, setSearch] = useState("");
+  const lastLiveVersionRef = useRef<number>(liveVersion);
 
   const fetchOrders = useCallback(async (opts?: { silent?: boolean }) => {
     if (!cacheKey) return;
@@ -652,7 +655,10 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
     try {
       const headers = await getAuthHeader();
       const params = new URLSearchParams({ filter: mode });
-      const res = await fetch(`/api/delivery/orders?${params.toString()}`, { headers });
+      const res = await fetch(`/api/delivery/orders?${params.toString()}`, {
+        headers,
+        cache: "no-store"
+      });
       const json = await res.json().catch(() => null);
       if (res.ok && json?.success) {
         const list = json.orders || [];
@@ -687,6 +693,15 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
       setLoading(false);
     }
   }, [loadingPersonnel, personnel?.pickupPointId, mode, fetchOrders]);
+
+  useEffect(() => {
+    if (liveVersion > lastLiveVersionRef.current) {
+      lastLiveVersionRef.current = liveVersion;
+      if (!loadingPersonnel && personnel?.pickupPointId) {
+        void fetchOrders({ silent: true });
+      }
+    }
+  }, [liveVersion, loadingPersonnel, personnel?.pickupPointId, fetchOrders]);
 
   const queryNorm = search.trim().toLowerCase();
   const visibleOrders = queryNorm
@@ -805,7 +820,7 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
 // 5. COLLECTION HISTORY & VERIFICATION LOGS
 // ============================================================================
 export function DeliveryHistoryView() {
-  const { personnel, loadingPersonnel } = useOutletContext<DeliveryOutletContext>();
+  const { personnel, loadingPersonnel, liveVersion } = useOutletContext<DeliveryOutletContext>();
   const cacheKey = personnel?.pickupPointId ? `oda_delivery_history_v1:${personnel.pickupPointId}` : "";
 
   const readHistoryCache = (): { collections: any[]; attempts: any[] } | null => {
@@ -823,6 +838,7 @@ export function DeliveryHistoryView() {
   const [attempts, setAttempts] = useState<any[]>(initialHistory?.attempts || []);
   const [loading, setLoading] = useState(!initialHistory);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const lastLiveVersionRef = useRef<number>(liveVersion);
 
   const loadHistory = useCallback(async (opts?: { silent?: boolean }) => {
     if (!cacheKey) return;
@@ -834,7 +850,10 @@ export function DeliveryHistoryView() {
     }
     try {
       const headers = await getAuthHeader();
-      const res = await fetch("/api/delivery/history", { headers });
+      const res = await fetch("/api/delivery/history", {
+        headers,
+        cache: "no-store"
+      });
       const json = await res.json().catch(() => null);
       if (res.ok && json?.success) {
         const nextCollections = json.collections || [];
@@ -865,6 +884,15 @@ export function DeliveryHistoryView() {
       setLoading(false);
     }
   }, [loadingPersonnel, personnel?.pickupPointId, loadHistory]);
+
+  useEffect(() => {
+    if (liveVersion > lastLiveVersionRef.current) {
+      lastLiveVersionRef.current = liveVersion;
+      if (!loadingPersonnel && personnel?.pickupPointId) {
+        void loadHistory({ silent: true });
+      }
+    }
+  }, [liveVersion, loadingPersonnel, personnel?.pickupPointId, loadHistory]);
 
   if (loading) {
     return (

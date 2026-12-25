@@ -105,6 +105,7 @@ export default function AdminDeliveryPersonnelPage() {
   const [assigningOrderId, setAssigningOrderId] = useState<string | null>(null);
 
   const abortRef = React.useRef<AbortController | null>(null);
+  const lastAutoSyncAtRef = React.useRef<number>(0);
 
   const loadAllData = useCallback(async (opts?: { silent?: boolean }) => {
     if (abortRef.current) {
@@ -124,6 +125,7 @@ export default function AdminDeliveryPersonnelPage() {
       const headers = await getAdminHeaders();
       const res = await fetch("/api/delivery/admin/bootstrap", {
         headers,
+        cache: "no-store",
         signal: controller.signal
       });
       const json = await res.json().catch(() => null);
@@ -172,6 +174,77 @@ export default function AdminDeliveryPersonnelPage() {
     loadAllData();
     return () => {
       abortRef.current?.abort();
+    };
+  }, [loadAllData]);
+
+  // Realtime sync for Admin Delivery Personnel & Parcel Operations
+  useEffect(() => {
+    const triggerSilentSync = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastAutoSyncAtRef.current < 1500) return;
+      lastAutoSyncAtRef.current = now;
+      void loadAllData({ silent: true });
+    };
+
+    const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const broadcastChannel = supabase
+      .channel("delivery-admin")
+      .on("broadcast", { event: "hub_update" }, () => {
+        triggerSilentSync();
+      })
+      .subscribe();
+
+    const dbChannel = supabase
+      .channel(`delivery-admin-db-${uniqueSuffix}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => {
+        triggerSilentSync();
+      })
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "parcel_collection_audits" }, () => {
+        triggerSilentSync();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "delivery_personnel" }, () => {
+        triggerSilentSync();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "pickup_points" }, () => {
+        triggerSilentSync();
+      })
+      .subscribe();
+
+    const handleVisibleResync = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        triggerSilentSync();
+      }
+    };
+    const handleFocus = () => triggerSilentSync();
+    const handleOnline = () => triggerSilentSync(true);
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibleResync);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", handleFocus);
+      window.addEventListener("online", handleOnline);
+    }
+
+    const pollTimer = setInterval(() => {
+      const isVisible = typeof document === "undefined" || document.visibilityState === "visible";
+      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+      if (isVisible && isOnline) {
+        triggerSilentSync();
+      }
+    }, 20_000);
+
+    return () => {
+      clearInterval(pollTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibleResync);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", handleFocus);
+        window.removeEventListener("online", handleOnline);
+      }
+      void supabase.removeChannel(broadcastChannel);
+      void supabase.removeChannel(dbChannel);
     };
   }, [loadAllData]);
 

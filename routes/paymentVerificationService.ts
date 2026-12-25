@@ -6,6 +6,7 @@ import {
   sendAdminNewOrderEmailForOrder
 } from '../emailService.js';
 import { createAdminInAppNotification } from './notificationRoutes.js';
+import { broadcastDeliveryHubUpdate } from './deliveryRoutes.js';
 import {
   queryPayHeroTransactionStatus,
   insertPaymentAuditLog,
@@ -995,7 +996,7 @@ export async function processAuthoritativePaymentVerification({
     }
 
     // 13. Atomically transition order to payment_status = 'success', status = 'processing'
-    const updatedNotes = {
+    const updatedNotes: Record<string, any> = {
       ...parsedNotes,
       payment_provider: 'payhero',
       paymentMethod: 'M-Pesa (PayHero)',
@@ -1195,6 +1196,16 @@ export async function processAuthoritativePaymentVerification({
     }
 
     void triggerAdminPaidOrderNotificationNonBlocking(cleanOrderId, supabase, order.user_id);
+
+    // Notify assigned pickup hub in realtime that payment is confirmed
+    const paidPickupHubId = updatedOrder.pickup_point_id || updatedNotes?.pickupPointId || order.pickup_point_id || null;
+    if (paidPickupHubId) {
+      await broadcastDeliveryHubUpdate(supabase, [paidPickupHubId], {
+        type: 'order_paid',
+        orderId: cleanOrderId,
+        pickupPointId: paidPickupHubId
+      });
+    }
 
     // 17. In-App Notification to Buyer
     try {

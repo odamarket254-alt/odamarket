@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Outlet, Navigate, Link, useLocation } from "react-router-dom";
 import { useAuthStore } from "../../../store/useAuthStore";
 import { supabase } from "../../../lib/supabase";
@@ -58,8 +58,10 @@ export interface DeliveryOutletContext {
   overview: DeliveryOverviewData | null;
   overviewError: string | null;
   isRefreshingBootstrap: boolean;
+  liveVersion: number;
   refreshPersonnel: () => Promise<void>;
   refreshOverview: () => Promise<void>;
+  notifyLiveUpdate: () => void;
 }
 
 const DELIVERY_BOOTSTRAP_CACHE_PREFIX = "oda_delivery_bootstrap_v1:";
@@ -98,6 +100,8 @@ export default function DeliveryDashboardLayout() {
   const [isRefreshingBootstrap, setIsRefreshingBootstrap] = useState(false);
   const [personnelError, setPersonnelError] = useState<string | null>(null);
   const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [liveVersion, setLiveVersion] = useState(0);
+  const lastAutoSyncAtRef = useRef<number>(0);
 
   const loadBootstrap = useCallback(async (opts?: { silent?: boolean }) => {
     const cached = readDeliveryBootstrapCache(user?.id);
@@ -119,13 +123,23 @@ export default function DeliveryDashboardLayout() {
       }
 
       const res = await fetch("/api/delivery/bootstrap", {
-        headers: { Authorization: `Bearer ${session.access_token}` }
+        headers: { Authorization: `Bearer ${session.access_token}` },
+        cache: "no-store"
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success) {
         setPersonnelError(json?.error || "Unable to verify delivery personnel access.");
         setPersonnel(null);
         setOverview(null);
+        if (res.status === 401 || res.status === 403) {
+          try {
+            if (typeof window !== "undefined" && user?.id) {
+              window.sessionStorage.removeItem(`${DELIVERY_BOOTSTRAP_CACHE_PREFIX}${user.id}`);
+            }
+          } catch {
+            // Ignore storage errors
+          }
+        }
       } else {
         setPersonnel(json.personnel);
         const nextOverview = json.overview
@@ -160,7 +174,22 @@ export default function DeliveryDashboardLayout() {
 
   const refreshOverviewOnly = useCallback(async () => {
     await loadBootstrap({ silent: true });
+    setLiveVersion((v) => v + 1);
   }, [loadBootstrap]);
+
+  const triggerLiveSync = useCallback((opts?: { force?: boolean }) => {
+    const now = Date.now();
+    if (!opts?.force && now - lastAutoSyncAtRef.current < 1500) {
+      return;
+    }
+    lastAutoSyncAtRef.current = now;
+    void loadBootstrap({ silent: true });
+    setLiveVersion((v) => v + 1);
+  }, [loadBootstrap]);
+
+  const notifyLiveUpdate = useCallback(() => {
+    triggerLiveSync({ force: true });
+  }, [triggerLiveSync]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -171,6 +200,122 @@ export default function DeliveryDashboardLayout() {
       loadBootstrap();
     }
   }, [user, profile?.role, pendingOtpChallenge, loadBootstrap]);
+
+  // Realtime updates (broadcast + postgres_changes + visibility/focus/online + 15s visible fallback)
+  useEffect(() => {
+    if (!user?.id || profile?.role !== "delivery_personnel" || pendingOtpChallenge) {
+      return;
+    }
+
+    const pickupPointId = personnel?.pickupPointId || null;
+    const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    let needsReconnectResync = false;
+    const activeChannels: any[] = [];
+
+    // 1. Watch own delivery_personnel row for hub reassignments / approval / suspension changes
+    const personnelChannel = supabase
+      .channel(`dp-profile-${user.id}-${uniqueSuffix}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "delivery_personnel",
+          filter: `user_id=eq.${user.id}`
+        },
+        () => {
+          triggerLiveSync({ force: true });
+        }
+      )
+      .subscribe();
+    activeChannels.push(personnelChannel);
+
+    // 2. Watch assigned pickup hub broadcast & Postgres table updates
+    if (pickupPointId) {
+      const hubBroadcastChannel = supabase
+        .channel(`delivery-hub:${pickupPointId}`)
+        .on("broadcast", { event: "hub_update" }, () => {
+          triggerLiveSync();
+        })
+        .subscribe((status: string) => {
+          if (status === "SUBSCRIBED" && needsReconnectResync) {
+            needsReconnectResync = false;
+            triggerLiveSync();
+          } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+            needsReconnectResync = true;
+          }
+        });
+      activeChannels.push(hubBroadcastChannel);
+
+      const hubDbChannel = supabase
+        .channel(`delivery-hub-db-${pickupPointId}-${uniqueSuffix}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "orders",
+            filter: `pickup_point_id=eq.${pickupPointId}`
+          },
+          () => {
+            triggerLiveSync();
+          }
+        )
+        .on(
+          "postgres_changes",
+          {
+            event: "INSERT",
+            schema: "public",
+            table: "parcel_collection_audits",
+            filter: `pickup_point_id=eq.${pickupPointId}`
+          },
+          () => {
+            triggerLiveSync();
+          }
+        )
+        .subscribe();
+      activeChannels.push(hubDbChannel);
+    }
+
+    const handleVisibleResync = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        triggerLiveSync();
+      }
+    };
+
+    const handleWindowFocus = () => triggerLiveSync();
+    const handleOnline = () => triggerLiveSync({ force: true });
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibleResync);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", handleWindowFocus);
+      window.addEventListener("online", handleOnline);
+    }
+
+    const pollTimer = setInterval(() => {
+      const isVisible = typeof document === "undefined" || document.visibilityState === "visible";
+      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+      if (isVisible && isOnline) {
+        triggerLiveSync();
+      }
+    }, 15_000);
+
+    return () => {
+      clearInterval(pollTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibleResync);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", handleWindowFocus);
+        window.removeEventListener("online", handleOnline);
+      }
+      for (const ch of activeChannels) {
+        void supabase.removeChannel(ch);
+      }
+    };
+  }, [user?.id, profile?.role, pendingOtpChallenge, personnel?.pickupPointId, triggerLiveSync]);
 
   if ((authLoading || (!profile && user)) && !pendingOtpChallenge) {
     return (
@@ -371,8 +516,10 @@ export default function DeliveryDashboardLayout() {
                 overview,
                 overviewError,
                 isRefreshingBootstrap,
+                liveVersion,
                 refreshPersonnel: () => loadBootstrap({ silent: true }),
-                refreshOverview: refreshOverviewOnly
+                refreshOverview: refreshOverviewOnly,
+                notifyLiveUpdate
               } satisfies DeliveryOutletContext}
             />
           )}

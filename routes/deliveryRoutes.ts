@@ -18,6 +18,14 @@ import { CUSTOMER_MESSAGES } from '../src/lib/errorMapper.js';
 
 const router = express.Router();
 
+// Prevent CDN/browser caching on dynamic delivery & pickup API responses in production
+router.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
+
 export type VerificationOutcome =
   | 'Valid Order – Ready for Collection'
   | 'Invalid Order Code'
@@ -98,8 +106,12 @@ let cachedAdminClient: SupabaseClient | null = null;
 let cachedAdminKey = '';
 
 function getSupabaseAdmin(): SupabaseClient | null {
-  const url = cleanEnvValue(process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL);
-  const serviceKey = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const url = cleanEnvValue(
+    process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL
+  );
+  const serviceKey = cleanEnvValue(
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_SERVICE_ROLE_KEY
+  );
   if (!url || !serviceKey || url.includes('placeholder') || serviceKey.includes('placeholder')) {
     return null;
   }
@@ -115,6 +127,62 @@ function getSupabaseAdmin(): SupabaseClient | null {
   });
   cachedAdminKey = cacheKey;
   return cachedAdminClient;
+}
+
+/**
+ * Best-effort REST broadcast via Supabase Realtime (`httpSend`) so connected
+ * delivery attendants and admins receive instant zero-refresh updates even in
+ * stateless serverless deployments (Vercel) and before SQL publication is applied.
+ */
+export async function broadcastDeliveryHubUpdate(
+  supabase: SupabaseClient,
+  hubIds: Array<string | null | undefined>,
+  payload: {
+    type: string;
+    orderId?: string;
+    pickupPointId?: string | null;
+    personnelId?: string;
+    userId?: string;
+  }
+): Promise<void> {
+  try {
+    if (!supabase || typeof (supabase as any).channel !== 'function') return;
+
+    const channelsToNotify = new Set<string>(['delivery-admin']);
+    for (const rawId of hubIds) {
+      const cleanId = typeof rawId === 'string' ? rawId.trim() : '';
+      if (cleanId && UUID_REGEX.test(cleanId)) {
+        channelsToNotify.add(`delivery-hub:${cleanId}`);
+      }
+    }
+
+    const eventBody = {
+      ...payload,
+      timestamp: new Date().toISOString()
+    };
+
+    const sendTasks = Array.from(channelsToNotify).map(async (channelName) => {
+      const channel: any = (supabase as any).channel(channelName);
+      try {
+        if (typeof channel?.httpSend === 'function') {
+          await channel.httpSend('hub_update', eventBody, { timeout: 1200 });
+        }
+      } catch {
+        // Non-fatal
+      } finally {
+        if (typeof (supabase as any).removeChannel === 'function') {
+          void (supabase as any).removeChannel(channel).catch(() => {});
+        }
+      }
+    });
+
+    await Promise.race([
+      Promise.allSettled(sendTasks),
+      new Promise<void>((resolve) => setTimeout(resolve, 1300))
+    ]);
+  } catch {
+    // Non-fatal: UI also has postgres_changes + live polling fallback
+  }
 }
 
 const TOKEN_AUTH_CACHE_TTL_MS = 15_000;
@@ -1199,6 +1267,14 @@ export async function confirmParcelHandoverService(
   // Send delivered confirmation email via existing emailService
   void sendOrderStatusEmailForOrder(orderId, 'order_delivered').catch(() => {});
 
+  // Push realtime update to this pickup hub and admin monitors
+  await broadcastDeliveryHubUpdate(supabase, [personnel.pickup_point_id], {
+    type: 'parcel_collected',
+    orderId,
+    pickupPointId: personnel.pickup_point_id,
+    personnelId: personnel.id
+  });
+
   return {
     success: true,
     outcome: 'Parcel Collected',
@@ -1774,6 +1850,11 @@ router.post('/admin/pickup-points', async (req, res) => {
       throw error;
     }
 
+    await broadcastDeliveryHubUpdate(admin.supabase, [data?.id], {
+      type: 'pickup_point_created',
+      pickupPointId: data?.id
+    });
+
     return res.status(201).json({ success: true, pickupPoint: data });
   } catch (err: any) {
     return sendSafeApiError(res, err, { operation: 'admin', httpStatus: 500 });
@@ -1806,6 +1887,12 @@ router.patch('/admin/pickup-points/:id', async (req, res) => {
       .single();
 
     if (error) throw error;
+
+    await broadcastDeliveryHubUpdate(admin.supabase, [id], {
+      type: 'pickup_point_updated',
+      pickupPointId: id
+    });
+
     return res.status(200).json({ success: true, pickupPoint: data });
   } catch (err: any) {
     return sendSafeApiError(res, err, { operation: 'admin', httpStatus: 500 });
@@ -2348,6 +2435,13 @@ router.post('/admin/personnel', async (req, res) => {
       return res.status(result.httpStatus).json({ success: false, error: result.error });
     }
 
+    await broadcastDeliveryHubUpdate(admin.supabase, [result.personnel?.pickup_point_id], {
+      type: 'personnel_assigned',
+      pickupPointId: result.personnel?.pickup_point_id || null,
+      personnelId: result.personnel?.id,
+      userId: result.personnel?.user_id
+    });
+
     return res.status(result.httpStatus).json({
       success: true,
       assignedExistingUser: result.assignedExistingUser,
@@ -2436,6 +2530,17 @@ router.patch('/admin/personnel/:id', async (req, res) => {
         ban_duration: 'none'
       }).catch(() => {});
     }
+
+    await broadcastDeliveryHubUpdate(
+      admin.supabase,
+      [existing.pickup_point_id, updated.pickup_point_id],
+      {
+        type: 'personnel_updated',
+        pickupPointId: updated.pickup_point_id || null,
+        personnelId: updated.id,
+        userId: existing.user_id
+      }
+    );
 
     return res.status(200).json({ success: true, personnel: updated });
   } catch (err: any) {
@@ -2762,6 +2867,12 @@ router.post('/admin/assign-order', async (req, res) => {
         .then(() => {});
       void sendOrderStatusEmailForOrder(orderId, 'order_ready').catch(() => {});
     }
+
+    await broadcastDeliveryHubUpdate(admin.supabase, [order.pickup_point_id, pickupPointId], {
+      type: markReady ? 'order_ready_for_collection' : 'order_assigned_to_hub',
+      orderId,
+      pickupPointId
+    });
 
     return res.status(200).json({
       success: true,

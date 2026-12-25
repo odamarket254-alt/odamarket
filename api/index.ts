@@ -6,6 +6,7 @@ import checkoutRoutes from "../routes/checkoutRoutes.js";
 import imageRoutes from "../routes/imageRoutes.js";
 import webhookRoutes from "../routes/webhookRoutes.js";
 import debugRoutes from "./debugRoutes.js";
+import deliveryRoutes from "../routes/deliveryRoutes.js";
 import notificationRoutes from "../routes/notificationRoutes.js";
 import { handlePayHeroCallback } from "../routes/payheroCallback.js";
 import rateLimit from "express-rate-limit";
@@ -24,18 +25,19 @@ app.post("/api/checkout/payhero-callback", handlePayHeroCallback);
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: 600,
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, error: CUSTOMER_MESSAGES.rateLimited, message: CUSTOMER_MESSAGES.rateLimited }
 });
 
+app.use("/api/image", imageRoutes);
 app.use("/api/webhooks", webhookRoutes);
 app.use("/api/", apiLimiter);
 app.use("/api/auth", authRoutes);
 app.use("/api/checkout", checkoutRoutes);
 app.use("/api/notifications", notificationRoutes);
-app.use("/api/image", imageRoutes);
+app.use("/api/delivery", deliveryRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/debug", debugRoutes);
 

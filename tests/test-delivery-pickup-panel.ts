@@ -14,8 +14,11 @@ import {
   verifyOrderPickupCodeService,
   confirmParcelHandoverService,
   assignOrCreateDeliveryPersonnelService,
+  broadcastDeliveryHubUpdate,
   type PersonnelContext
 } from '../routes/deliveryRoutes.js';
+import http from 'node:http';
+import prodApiApp from '../api/index.js';
 
 type TableName =
   | 'pickup_points'
@@ -678,6 +681,57 @@ async function runTests() {
   assert.equal(blockAdminRes.success, false);
   assert.equal(blockAdminRes.httpStatus, 400);
   pass('Scenario 12: Existing user can be assigned & reassigned as delivery personnel without password while protecting admin accounts');
+
+  // Scenario 13: Verify production serverless entry (/api/index.ts) mounts /api/delivery routes & broadcast helper works
+  const sentBroadcasts: Array<{ channel: string; event: string; payload: any }> = [];
+  const fakeRealtimeSupabase: any = {
+    channel(name: string) {
+      return {
+        async httpSend(event: string, payload: any) {
+          sentBroadcasts.push({ channel: name, event, payload });
+          return { success: true };
+        }
+      };
+    },
+    async removeChannel() {
+      return 'ok';
+    }
+  };
+  await broadcastDeliveryHubUpdate(fakeRealtimeSupabase, [hubCbdId], {
+    type: 'parcel_collected',
+    orderId: readyOrderId,
+    pickupPointId: hubCbdId
+  });
+  assert.ok(sentBroadcasts.some((b) => b.channel === 'delivery-admin' && b.event === 'hub_update'));
+  assert.ok(sentBroadcasts.some((b) => b.channel === `delivery-hub:${hubCbdId}` && b.event === 'hub_update'));
+
+  await new Promise<void>((resolve, reject) => {
+    const server = http.createServer(prodApiApp);
+    server.listen(0, '127.0.0.1', async () => {
+      try {
+        const addr = server.address() as any;
+        const base = `http://127.0.0.1:${addr.port}`;
+
+        const pubRes = await fetch(`${base}/api/delivery/pickup-points/public`);
+        assert.equal(pubRes.status, 200, 'Production /api/delivery/pickup-points/public must not 404');
+        const pubJson: any = await pubRes.json();
+        assert.equal(pubJson.success, true);
+        assert.ok(String(pubRes.headers.get('cache-control') || '').includes('no-store'));
+
+        const bootRes = await fetch(`${base}/api/delivery/bootstrap`);
+        assert.equal(bootRes.status, 401, 'Production /api/delivery/bootstrap must hit deliveryRoutes auth guard, not 404');
+        const bootJson: any = await bootRes.json();
+        assert.equal(bootJson.errorCode, 'SESSION_EXPIRED');
+
+        resolve();
+      } catch (e) {
+        reject(e);
+      } finally {
+        server.close();
+      }
+    });
+  });
+  pass('Scenario 13: Production serverless /api/index.ts mounts /api/delivery with no-store headers & realtime broadcast dispatch works');
 
   console.log(`\nALL ${passed} PARCEL PICKUP & DELIVERY PANEL TESTS PASSED!`);
 }

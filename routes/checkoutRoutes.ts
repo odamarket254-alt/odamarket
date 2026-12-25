@@ -26,6 +26,7 @@ import {
   mapPayHeroStatusToCustomerMessage
 } from "../src/lib/errorMapper.js";
 import { logServerError, sendSafeApiError } from "./apiErrorHandler.js";
+import { broadcastDeliveryHubUpdate } from "./deliveryRoutes.js";
 
 const router = Router();
 
@@ -685,6 +686,18 @@ router.post("/", async (req, res) => {
           paymentReference
         });
 
+        if (validatedPickupPointId || existingOrder.pickup_point_id) {
+          void broadcastDeliveryHubUpdate(
+            supabase,
+            [existingOrder.pickup_point_id, validatedPickupPointId],
+            {
+              type: "order_updated",
+              orderId: existingOrder.id,
+              pickupPointId: validatedPickupPointId || existingOrder.pickup_point_id || null
+            }
+          );
+        }
+
         return res.status(200).json({
           success: true,
           orderId: existingOrder.id,
@@ -796,6 +809,14 @@ router.post("/", async (req, res) => {
       total: finalTotal,
       paymentReference
     });
+
+    if (validatedPickupPointId) {
+      void broadcastDeliveryHubUpdate(supabase, [validatedPickupPointId], {
+        type: "order_created",
+        orderId: orderData.id,
+        pickupPointId: validatedPickupPointId
+      });
+    }
 
     res.status(200).json({
       success: true,

@@ -43,7 +43,7 @@ const upload = multer({
 // Rate limiting setup
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per `window` (here, per 15 minutes)
+  max: 600, // Generous quota for shared pickup hubs & realtime resyncs
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, error: CUSTOMER_MESSAGES.rateLimited, message: CUSTOMER_MESSAGES.rateLimited }

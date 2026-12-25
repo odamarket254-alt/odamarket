@@ -11,15 +11,30 @@ import { CUSTOMER_MESSAGES } from '../src/lib/errorMapper.js';
 
 const router = express.Router();
 
-const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/^["']|["']$/g, '');
-const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim().replace(/^["']|["']$/g, '');
+let cachedWebhookAdmin: ReturnType<typeof createClient> | null = null;
+function getWebhookSupabaseAdmin() {
+  if (cachedWebhookAdmin) return cachedWebhookAdmin;
+  const supabaseUrl = (
+    process.env.VITE_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ''
+  ).trim().replace(/^["']|["']$/g, '');
+  const supabaseServiceKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.VITE_SUPABASE_SERVICE_ROLE_KEY ||
+    ''
+  ).trim().replace(/^["']|["']$/g, '');
 
-const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
-  auth: {
-    autoRefreshToken: false,
-    persistSession: false
-  }
-});
+  if (!supabaseUrl || !supabaseServiceKey) return null;
+  cachedWebhookAdmin = createClient(supabaseUrl, supabaseServiceKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false
+    }
+  });
+  return cachedWebhookAdmin;
+}
 
 /**
  * Helper to generate branded confirmation HTML email
@@ -115,8 +130,9 @@ router.post('/profile-created', async (req, res) => {
 
     // 1. Check if `/api/auth/register-complete` or Resend already handled the confirmation email
     //    for this user to prevent duplicate emails when the `public.profiles` trigger fires.
+    const supabaseAdmin = getWebhookSupabaseAdmin();
     let alreadyHandled = false;
-    if (userId) {
+    if (userId && supabaseAdmin) {
       try {
         const { data: userData } = await supabaseAdmin.auth.admin.getUserById(userId);
         const meta: any = userData?.user?.user_metadata || {};
@@ -138,19 +154,21 @@ router.post('/profile-created', async (req, res) => {
     } else if (process.env.RESEND_API_KEY) {
       try {
         let actionLink: string | null = null;
-        try {
-          const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
-            type: 'magiclink',
-            email: email,
-            options: {
-              redirectTo: redirectUrl
+        if (supabaseAdmin) {
+          try {
+            const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
+              type: 'magiclink',
+              email: email,
+              options: {
+                redirectTo: redirectUrl
+              }
+            });
+            if (!linkError && linkData?.properties?.action_link) {
+              actionLink = linkData.properties.action_link;
             }
-          });
-          if (!linkError && linkData?.properties?.action_link) {
-            actionLink = linkData.properties.action_link;
+          } catch {
+            // Ignore
           }
-        } catch {
-          // Ignore
         }
 
         const finalLink = actionLink || `${origin}/login?confirmed=true`;

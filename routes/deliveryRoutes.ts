@@ -2563,6 +2563,8 @@ function buildAdminParcelSummary(
     const hubId = o.pickup_point_id || notes?.pickupPointId || null;
     const hub = hubId ? hubMap.get(hubId) || null : null;
     const meta = extractOrderPickupMeta(o);
+    const rawPayStatus = String(o.payment_status || '').toLowerCase().trim();
+    const isPaid = rawPayStatus === 'success' || rawPayStatus === 'paid';
 
     return {
       id: o.id,
@@ -2570,7 +2572,7 @@ function buildAdminParcelSummary(
       customerName: buyer.customerName,
       maskedPhone: maskPhoneNumber(buyer.phone),
       total: Number(o.total || 0),
-      paymentStatus: o.payment_status,
+      paymentStatus: isPaid ? 'success' : rawPayStatus || 'pending',
       orderStatus: o.status,
       deliveryMethod: notes?.deliveryMethod || 'standard',
       pickupPointId: hubId,
@@ -2584,8 +2586,8 @@ function buildAdminParcelSummary(
     };
   });
 
-  const assignedParcels = parcelOrders.filter((o) => Boolean(o.pickupPointId) && !o.isCancelled);
-  const pendingCollections = assignedParcels.filter((o) => o.paymentStatus === 'success' && o.isReady && !o.isCollected);
+  const assignedParcels = parcelOrders.filter((o) => Boolean(o.pickupPointId) && !o.isCancelled && o.paymentStatus === 'success');
+  const pendingCollections = assignedParcels.filter((o) => o.isReady && !o.isCollected);
   const collectedParcels = assignedParcels.filter((o) => o.isCollected);
   const failedAttempts = (attempts || []).filter((a: any) => a.outcome !== 'Valid Order – Ready for Collection' && a.outcome !== 'Parcel Collected');
 
@@ -2638,8 +2640,9 @@ router.get('/admin/bootstrap', async (req, res) => {
       admin.supabase
         .from('orders')
         .select('id, order_number, user_id, status, payment_status, total, pickup_point_id, pickup_collection_status, collected_at, pickup_code_issued_at, notes, created_at')
+        .in('payment_status', ['success', 'paid'])
         .order('created_at', { ascending: false })
-        .limit(150)
+        .limit(250)
     ]);
 
     const hasMigrationIssue =
@@ -2733,8 +2736,9 @@ router.get('/admin/collections', async (req, res) => {
       admin.supabase
         .from('orders')
         .select('id, order_number, user_id, status, payment_status, total, pickup_point_id, pickup_collection_status, collected_at, pickup_code_issued_at, notes, created_at')
+        .in('payment_status', ['success', 'paid'])
         .order('created_at', { ascending: false })
-        .limit(150)
+        .limit(250)
     ]);
 
     if (

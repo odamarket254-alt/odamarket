@@ -100,9 +100,11 @@ export default function AdminDeliveryPersonnelPage() {
   });
   const [creatingHub, setCreatingHub] = useState(false);
 
-  // Assign order inline selection
+  // Assign order inline selection & Parcel Queue filtering
   const [assignHubMap, setAssignHubMap] = useState<Record<string, string>>({});
   const [assigningOrderId, setAssigningOrderId] = useState<string | null>(null);
+  const [queueFilter, setQueueFilter] = useState<"ready_paid" | "paid_awaiting">("ready_paid");
+  const [queueSearch, setQueueSearch] = useState("");
 
   const abortRef = React.useRef<AbortController | null>(null);
   const lastAutoSyncAtRef = React.useRef<number>(0);
@@ -866,57 +868,141 @@ export default function AdminDeliveryPersonnelPage() {
           )}
 
           {/* TAB 3: PARCEL QUEUE */}
-          {activeTab === "orders" && (
-            <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl divide-y divide-[#F0E6D8]">
-              {orders.slice(0, 80).map((o) => (
-                <div key={o.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold text-[#3A2418]">
-                      <span className="font-mono font-bold text-[#C65A28]">{o.orderNumber}</span>
-                      <span className="mx-1.5 text-[#8B857D]">·</span>
-                      <span>{o.customerName} ({o.maskedPhone})</span>
-                    </p>
-                    <p className="text-xs text-[#5F5A54]">
-                      Payment: <strong className="uppercase">{o.paymentStatus}</strong> · Order: {o.orderStatus}
-                      {o.pickupPointName ? ` · Hub: ${o.pickupPointName}` : " · Unassigned"}
-                      {o.isCollected ? ` · Collected ${formatKenyaTime(o.collectedAt)}` : o.isReady ? " · Ready for Collection" : ""}
-                    </p>
+          {activeTab === "orders" && (() => {
+            const activePaidOrders = orders.filter(
+              (o) =>
+                (o.paymentStatus === "success" || o.paymentStatus === "paid") &&
+                !o.isCollected &&
+                !o.isCancelled
+            );
+            const readyPaidOrders = activePaidOrders.filter((o) => Boolean(o.isReady));
+            const paidAwaitingOrders = activePaidOrders.filter((o) => !o.isReady);
+
+            const baseList = queueFilter === "ready_paid" ? readyPaidOrders : paidAwaitingOrders;
+            const searchTerm = queueSearch.trim().toLowerCase();
+            const filteredQueue = searchTerm
+              ? baseList.filter(
+                  (o) =>
+                    String(o.orderNumber || "").toLowerCase().includes(searchTerm) ||
+                    String(o.customerName || "").toLowerCase().includes(searchTerm) ||
+                    String(o.pickupPointName || "").toLowerCase().includes(searchTerm)
+                )
+              : baseList;
+
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-1.5 bg-[#FAF5EC] border border-[#E8DCC9] rounded-xl p-1 w-fit">
+                    <button
+                      type="button"
+                      onClick={() => setQueueFilter("ready_paid")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                        queueFilter === "ready_paid"
+                          ? "bg-[#C65A28] text-white"
+                          : "text-[#5F5A54] hover:text-[#3A2418]"
+                      }`}
+                    >
+                      Ready for Pickup &amp; Paid ({readyPaidOrders.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQueueFilter("paid_awaiting")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                        queueFilter === "paid_awaiting"
+                          ? "bg-[#C65A28] text-white"
+                          : "text-[#5F5A54] hover:text-[#3A2418]"
+                      }`}
+                    >
+                      Paid · Needs Prep ({paidAwaitingOrders.length})
+                    </button>
                   </div>
 
-                  {!o.isCollected && !o.isCancelled && (
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <select
-                        value={assignHubMap[o.id] || o.pickupPointId || ""}
-                        onChange={(e) => setAssignHubMap((prev) => ({ ...prev, [o.id]: e.target.value }))}
-                        className="min-h-[38px] px-2.5 rounded-lg border border-[#E8DCC9] bg-white text-xs text-[#3A2418]"
-                      >
-                        <option value="">Select hub...</option>
-                        {hubs.filter((h) => h.is_active).map((h) => (
-                          <option key={h.id} value={h.id}>{h.name}</option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={assigningOrderId === o.id}
-                        onClick={() => handleAssignOrder(o, false)}
-                        className="min-h-[38px] px-3 rounded-lg border border-[#E8DCC9] text-xs font-semibold text-[#3A2418]"
-                      >
-                        Assign Hub
-                      </button>
-                      <button
-                        type="button"
-                        disabled={assigningOrderId === o.id || o.paymentStatus !== "success"}
-                        onClick={() => handleAssignOrder(o, true)}
-                        className="min-h-[38px] px-3 rounded-lg bg-[#C65A28] disabled:opacity-45 text-white text-xs font-semibold"
-                      >
-                        Mark Ready for Pickup
-                      </button>
-                    </div>
-                  )}
+                  <div className="relative sm:w-64">
+                    <Search className="w-4 h-4 text-[#8B857D] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={queueSearch}
+                      onChange={(e) => setQueueSearch(e.target.value)}
+                      placeholder="Search order #, customer, hub..."
+                      className="w-full min-h-[38px] pl-9 pr-3 rounded-lg border border-[#E8DCC9] bg-[#FFFDF8] text-xs text-[#3A2418] focus:outline-none focus:border-[#C65A28]"
+                    />
+                  </div>
                 </div>
-              ))}
-            </div>
-          )}
+
+                {filteredQueue.length === 0 ? (
+                  <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl p-8 text-center">
+                    <Truck className="w-7 h-7 text-[#8B857D] mx-auto mb-2" />
+                    <p className="text-sm font-semibold text-[#3A2418]">
+                      {searchTerm
+                        ? "No matching parcels found"
+                        : queueFilter === "ready_paid"
+                          ? "No paid parcels marked Ready for Pickup right now"
+                          : "No paid parcels awaiting preparation"}
+                    </p>
+                    <p className="text-xs text-[#5F5A54] mt-1">
+                      {searchTerm
+                        ? "Try a different order reference, customer name, or hub."
+                        : queueFilter === "ready_paid"
+                          ? paidAwaitingOrders.length > 0
+                            ? `${paidAwaitingOrders.length} paid order(s) are waiting in "Paid · Needs Prep" to be assigned and marked Ready for Pickup.`
+                            : "Paid orders marked Ready for Pickup will appear here."
+                          : "All paid orders have been prepared or collected."}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl divide-y divide-[#F0E6D8]">
+                    {filteredQueue.slice(0, 80).map((o) => (
+                      <div key={o.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <p className="text-sm font-semibold text-[#3A2418]">
+                            <span className="font-mono font-bold text-[#C65A28]">{o.orderNumber}</span>
+                            <span className="mx-1.5 text-[#8B857D]">·</span>
+                            <span>{o.customerName} ({o.maskedPhone})</span>
+                          </p>
+                          <p className="text-xs text-[#5F5A54]">
+                            Payment: <strong className="uppercase text-[#166534]">PAID</strong> · Order: {o.orderStatus}
+                            {o.pickupPointName ? ` · Hub: ${o.pickupPointName}` : " · Unassigned"}
+                            {o.isReady ? " · Ready for Pickup" : " · Awaiting Readiness"}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <select
+                            value={assignHubMap[o.id] || o.pickupPointId || ""}
+                            onChange={(e) => setAssignHubMap((prev) => ({ ...prev, [o.id]: e.target.value }))}
+                            className="min-h-[38px] px-2.5 rounded-lg border border-[#E8DCC9] bg-white text-xs text-[#3A2418]"
+                          >
+                            <option value="">Select hub...</option>
+                            {hubs.filter((h) => h.is_active).map((h) => (
+                              <option key={h.id} value={h.id}>{h.name}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={assigningOrderId === o.id}
+                            onClick={() => handleAssignOrder(o, false)}
+                            className="min-h-[38px] px-3 rounded-lg border border-[#E8DCC9] text-xs font-semibold text-[#3A2418]"
+                          >
+                            Assign Hub
+                          </button>
+                          {!o.isReady && (
+                            <button
+                              type="button"
+                              disabled={assigningOrderId === o.id}
+                              onClick={() => handleAssignOrder(o, true)}
+                              className="min-h-[38px] px-3 rounded-lg bg-[#C65A28] disabled:opacity-45 text-white text-xs font-semibold"
+                            >
+                              Mark Ready for Pickup
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* TAB 4: COLLECTION AUDITS & SECURITY ATTEMPTS */}
           {activeTab === "audits" && (

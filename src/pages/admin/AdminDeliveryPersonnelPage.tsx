@@ -108,9 +108,22 @@ export default function AdminDeliveryPersonnelPage() {
 
   const abortRef = React.useRef<AbortController | null>(null);
   const lastAutoSyncAtRef = React.useRef<number>(0);
+  const lastAdminSnapshotRef = React.useRef<string>(
+    initialCache
+      ? JSON.stringify({
+          schemaStatus: initialCache.schemaStatus || null,
+          personnel: initialCache.personnel || [],
+          pickupPoints: initialCache.pickupPoints || [],
+          orders: initialCache.orders || [],
+          audits: initialCache.audits || [],
+          attempts: initialCache.attempts || [],
+          stats: initialCache.stats || null
+        })
+      : ""
+  );
 
-  const loadAllData = useCallback(async (opts?: { silent?: boolean }) => {
-    if (abortRef.current) {
+  const loadAllData = useCallback(async (opts?: { silent?: boolean; manual?: boolean }) => {
+    if (opts?.manual && abortRef.current) {
       abortRef.current.abort();
     }
     const controller = new AbortController();
@@ -119,7 +132,7 @@ export default function AdminDeliveryPersonnelPage() {
     const hasExistingData = Boolean(readAdminDeliveryCache());
     if (!hasExistingData && !opts?.silent) {
       setLoading(true);
-    } else {
+    } else if (opts?.manual) {
       setIsRefreshing(true);
     }
 
@@ -134,30 +147,35 @@ export default function AdminDeliveryPersonnelPage() {
       if (controller.signal.aborted) return;
 
       if (res.ok && json?.success) {
-        if (json.schemaStatus) {
-          setSchemaStatus(json.schemaStatus);
-        }
-        setPersonnel(json.personnel || []);
-        setHubs(json.pickupPoints || []);
-        setOrders(json.orders || []);
-        setAudits(json.audits || []);
-        setAttempts(json.attempts || []);
-        if (json.stats) setStats(json.stats);
-
-        try {
-          if (typeof window !== "undefined") {
-            window.sessionStorage.setItem(ADMIN_DELIVERY_CACHE_KEY, JSON.stringify({
-              schemaStatus: json.schemaStatus || null,
-              personnel: json.personnel || [],
-              pickupPoints: json.pickupPoints || [],
-              orders: json.orders || [],
-              audits: json.audits || [],
-              attempts: json.attempts || [],
-              stats: json.stats || null
-            }));
+        const nextPayload = {
+          schemaStatus: json.schemaStatus || null,
+          personnel: json.personnel || [],
+          pickupPoints: json.pickupPoints || [],
+          orders: json.orders || [],
+          audits: json.audits || [],
+          attempts: json.attempts || [],
+          stats: json.stats || null
+        };
+        const snapshot = JSON.stringify(nextPayload);
+        if (snapshot !== lastAdminSnapshotRef.current) {
+          lastAdminSnapshotRef.current = snapshot;
+          if (json.schemaStatus) {
+            setSchemaStatus(json.schemaStatus);
           }
-        } catch {
-          // Ignore quota errors
+          setPersonnel(nextPayload.personnel);
+          setHubs(nextPayload.pickupPoints);
+          setOrders(nextPayload.orders);
+          setAudits(nextPayload.audits);
+          setAttempts(nextPayload.attempts);
+          if (json.stats) setStats(json.stats);
+
+          try {
+            if (typeof window !== "undefined") {
+              window.sessionStorage.setItem(ADMIN_DELIVERY_CACHE_KEY, snapshot);
+            }
+          } catch {
+            // Ignore quota errors
+          }
         }
       }
     } catch (err: any) {
@@ -167,28 +185,32 @@ export default function AdminDeliveryPersonnelPage() {
     } finally {
       if (!controller.signal.aborted) {
         setLoading(false);
-        setIsRefreshing(false);
+        if (opts?.manual) {
+          setIsRefreshing(false);
+        }
       }
     }
   }, []);
 
   useEffect(() => {
-    loadAllData();
+    void loadAllData({ silent: Boolean(readAdminDeliveryCache()) });
     return () => {
       abortRef.current?.abort();
     };
   }, [loadAllData]);
 
-  // Realtime sync for Admin Delivery Personnel & Parcel Operations
+  // Event-driven Realtime sync for Admin Delivery Personnel & Parcel Operations (no periodic polling/focus loops)
   useEffect(() => {
     const triggerSilentSync = (force = false) => {
       const now = Date.now();
-      if (!force && now - lastAutoSyncAtRef.current < 1500) return;
+      if (!force && now - lastAutoSyncAtRef.current < 2000) return;
       lastAutoSyncAtRef.current = now;
       void loadAllData({ silent: true });
     };
 
     const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    let lastHiddenAt = 0;
+
     const broadcastChannel = supabase
       .channel("delivery-admin")
       .on("broadcast", { event: "hub_update" }, () => {
@@ -213,36 +235,31 @@ export default function AdminDeliveryPersonnelPage() {
       .subscribe();
 
     const handleVisibleResync = () => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") {
-        triggerSilentSync();
+      if (typeof document === "undefined") return;
+      if (document.visibilityState === "hidden") {
+        lastHiddenAt = Date.now();
+      } else if (document.visibilityState === "visible" && lastHiddenAt > 0) {
+        const awayMs = Date.now() - lastHiddenAt;
+        lastHiddenAt = 0;
+        if (awayMs >= 120_000) {
+          triggerSilentSync();
+        }
       }
     };
-    const handleFocus = () => triggerSilentSync();
     const handleOnline = () => triggerSilentSync(true);
 
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibleResync);
     }
     if (typeof window !== "undefined") {
-      window.addEventListener("focus", handleFocus);
       window.addEventListener("online", handleOnline);
     }
 
-    const pollTimer = setInterval(() => {
-      const isVisible = typeof document === "undefined" || document.visibilityState === "visible";
-      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-      if (isVisible && isOnline) {
-        triggerSilentSync();
-      }
-    }, 20_000);
-
     return () => {
-      clearInterval(pollTimer);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibleResync);
       }
       if (typeof window !== "undefined") {
-        window.removeEventListener("focus", handleFocus);
         window.removeEventListener("online", handleOnline);
       }
       void supabase.removeChannel(broadcastChannel);
@@ -435,7 +452,7 @@ export default function AdminDeliveryPersonnelPage() {
         </div>
         <button
           type="button"
-          onClick={() => loadAllData({ silent: true })}
+          onClick={() => void loadAllData({ silent: true, manual: true })}
           disabled={isRefreshing}
           className="px-3.5 py-2 rounded-lg border border-[#E8DCC9] bg-[#FFFDF8] text-sm font-medium text-[#3A2418] hover:bg-[#FAF5EC] inline-flex items-center gap-1.5 self-start disabled:opacity-60"
         >

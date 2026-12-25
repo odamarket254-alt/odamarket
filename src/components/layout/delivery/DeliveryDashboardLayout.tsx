@@ -102,12 +102,16 @@ export default function DeliveryDashboardLayout() {
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [liveVersion, setLiveVersion] = useState(0);
   const lastAutoSyncAtRef = useRef<number>(0);
+  const bootstrappedUserIdRef = useRef<string | null>(null);
+  const lastBootstrapSnapshotRef = useRef<string>(
+    initialCache ? JSON.stringify({ personnel: initialCache.personnel, overview: initialCache.overview || null }) : ""
+  );
 
-  const loadBootstrap = useCallback(async (opts?: { silent?: boolean }) => {
+  const loadBootstrap = useCallback(async (opts?: { silent?: boolean; manual?: boolean }) => {
     const cached = readDeliveryBootstrapCache(user?.id);
     if (!cached && !opts?.silent) {
       setLoadingPersonnel(true);
-    } else {
+    } else if (opts?.manual) {
       setIsRefreshingBootstrap(true);
     }
     setPersonnelError(null);
@@ -118,7 +122,7 @@ export default function DeliveryDashboardLayout() {
       if (!session?.access_token) {
         setPersonnelError("Your session has expired. Please sign in again.");
         setLoadingPersonnel(false);
-        setIsRefreshingBootstrap(false);
+        if (opts?.manual) setIsRefreshingBootstrap(false);
         return;
       }
 
@@ -131,6 +135,7 @@ export default function DeliveryDashboardLayout() {
         setPersonnelError(json?.error || "Unable to verify delivery personnel access.");
         setPersonnel(null);
         setOverview(null);
+        lastBootstrapSnapshotRef.current = "";
         if (res.status === 401 || res.status === 403) {
           try {
             if (typeof window !== "undefined" && user?.id) {
@@ -141,26 +146,29 @@ export default function DeliveryDashboardLayout() {
           }
         }
       } else {
-        setPersonnel(json.personnel);
-        const nextOverview = json.overview
+        const nextOverview: DeliveryOverviewData | null = json.overview
           ? {
               stats: json.overview.stats,
               recentActivities: json.overview.recentActivities || []
             }
           : null;
-        setOverview(nextOverview);
-        setOverviewError(json.overviewError || null);
-
-        try {
-          if (typeof window !== "undefined" && user?.id) {
-            window.sessionStorage.setItem(
-              `${DELIVERY_BOOTSTRAP_CACHE_PREFIX}${user.id}`,
-              JSON.stringify({ personnel: json.personnel, overview: nextOverview })
-            );
+        const snapshot = JSON.stringify({ personnel: json.personnel, overview: nextOverview });
+        if (snapshot !== lastBootstrapSnapshotRef.current) {
+          lastBootstrapSnapshotRef.current = snapshot;
+          setPersonnel(json.personnel);
+          setOverview(nextOverview);
+          try {
+            if (typeof window !== "undefined" && user?.id) {
+              window.sessionStorage.setItem(
+                `${DELIVERY_BOOTSTRAP_CACHE_PREFIX}${user.id}`,
+                snapshot
+              );
+            }
+          } catch {
+            // Ignore quota errors
           }
-        } catch {
-          // Ignore quota errors
         }
+        setOverviewError(json.overviewError || null);
       }
     } catch {
       if (!cached) {
@@ -168,27 +176,31 @@ export default function DeliveryDashboardLayout() {
       }
     } finally {
       setLoadingPersonnel(false);
-      setIsRefreshingBootstrap(false);
+      if (opts?.manual) {
+        setIsRefreshingBootstrap(false);
+      }
     }
   }, [user?.id]);
 
   const refreshOverviewOnly = useCallback(async () => {
-    await loadBootstrap({ silent: true });
+    await loadBootstrap({ silent: true, manual: true });
     setLiveVersion((v) => v + 1);
   }, [loadBootstrap]);
 
-  const triggerLiveSync = useCallback((opts?: { force?: boolean }) => {
+  const triggerLiveSync = useCallback((opts?: { force?: boolean; bumpChildren?: boolean }) => {
     const now = Date.now();
-    if (!opts?.force && now - lastAutoSyncAtRef.current < 1500) {
+    if (!opts?.force && now - lastAutoSyncAtRef.current < 2000) {
       return;
     }
     lastAutoSyncAtRef.current = now;
     void loadBootstrap({ silent: true });
-    setLiveVersion((v) => v + 1);
+    if (opts?.bumpChildren !== false) {
+      setLiveVersion((v) => v + 1);
+    }
   }, [loadBootstrap]);
 
   const notifyLiveUpdate = useCallback(() => {
-    triggerLiveSync({ force: true });
+    triggerLiveSync({ force: true, bumpChildren: true });
   }, [triggerLiveSync]);
 
   useEffect(() => {
@@ -196,12 +208,18 @@ export default function DeliveryDashboardLayout() {
   }, [location.pathname]);
 
   useEffect(() => {
-    if (user && profile?.role === "delivery_personnel" && !pendingOtpChallenge) {
-      loadBootstrap();
+    if (!user?.id || profile?.role !== "delivery_personnel" || pendingOtpChallenge) {
+      bootstrappedUserIdRef.current = null;
+      return;
     }
-  }, [user, profile?.role, pendingOtpChallenge, loadBootstrap]);
+    if (bootstrappedUserIdRef.current === user.id) {
+      return;
+    }
+    bootstrappedUserIdRef.current = user.id;
+    void loadBootstrap({ silent: Boolean(readDeliveryBootstrapCache(user.id)) });
+  }, [user?.id, profile?.role, pendingOtpChallenge, loadBootstrap]);
 
-  // Realtime updates (broadcast + postgres_changes + visibility/focus/online + 15s visible fallback)
+  // Event-driven Realtime updates only (no periodic polling / focus reload loops)
   useEffect(() => {
     if (!user?.id || profile?.role !== "delivery_personnel" || pendingOtpChallenge) {
       return;
@@ -209,7 +227,9 @@ export default function DeliveryDashboardLayout() {
 
     const pickupPointId = personnel?.pickupPointId || null;
     const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    let hasSubscribedOnce = false;
     let needsReconnectResync = false;
+    let lastHiddenAt = 0;
     const activeChannels: any[] = [];
 
     // 1. Watch own delivery_personnel row for hub reassignments / approval / suspension changes
@@ -224,7 +244,7 @@ export default function DeliveryDashboardLayout() {
           filter: `user_id=eq.${user.id}`
         },
         () => {
-          triggerLiveSync({ force: true });
+          triggerLiveSync({ force: true, bumpChildren: true });
         }
       )
       .subscribe();
@@ -235,13 +255,16 @@ export default function DeliveryDashboardLayout() {
       const hubBroadcastChannel = supabase
         .channel(`delivery-hub:${pickupPointId}`)
         .on("broadcast", { event: "hub_update" }, () => {
-          triggerLiveSync();
+          triggerLiveSync({ bumpChildren: true });
         })
         .subscribe((status: string) => {
-          if (status === "SUBSCRIBED" && needsReconnectResync) {
-            needsReconnectResync = false;
-            triggerLiveSync();
-          } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          if (status === "SUBSCRIBED") {
+            if (hasSubscribedOnce && needsReconnectResync) {
+              needsReconnectResync = false;
+              triggerLiveSync({ bumpChildren: true });
+            }
+            hasSubscribedOnce = true;
+          } else if (hasSubscribedOnce && (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED")) {
             needsReconnectResync = true;
           }
         });
@@ -258,7 +281,7 @@ export default function DeliveryDashboardLayout() {
             filter: `pickup_point_id=eq.${pickupPointId}`
           },
           () => {
-            triggerLiveSync();
+            triggerLiveSync({ bumpChildren: true });
           }
         )
         .on(
@@ -270,7 +293,7 @@ export default function DeliveryDashboardLayout() {
             filter: `pickup_point_id=eq.${pickupPointId}`
           },
           () => {
-            triggerLiveSync();
+            triggerLiveSync({ bumpChildren: true });
           }
         )
         .subscribe();
@@ -278,37 +301,32 @@ export default function DeliveryDashboardLayout() {
     }
 
     const handleVisibleResync = () => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") {
-        triggerLiveSync();
+      if (typeof document === "undefined") return;
+      if (document.visibilityState === "hidden") {
+        lastHiddenAt = Date.now();
+      } else if (document.visibilityState === "visible" && lastHiddenAt > 0) {
+        const awayMs = Date.now() - lastHiddenAt;
+        lastHiddenAt = 0;
+        if (awayMs >= 120_000) {
+          triggerLiveSync({ bumpChildren: true });
+        }
       }
     };
 
-    const handleWindowFocus = () => triggerLiveSync();
-    const handleOnline = () => triggerLiveSync({ force: true });
+    const handleOnline = () => triggerLiveSync({ force: true, bumpChildren: true });
 
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibleResync);
     }
     if (typeof window !== "undefined") {
-      window.addEventListener("focus", handleWindowFocus);
       window.addEventListener("online", handleOnline);
     }
 
-    const pollTimer = setInterval(() => {
-      const isVisible = typeof document === "undefined" || document.visibilityState === "visible";
-      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
-      if (isVisible && isOnline) {
-        triggerLiveSync();
-      }
-    }, 15_000);
-
     return () => {
-      clearInterval(pollTimer);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibleResync);
       }
       if (typeof window !== "undefined") {
-        window.removeEventListener("focus", handleWindowFocus);
         window.removeEventListener("online", handleOnline);
       }
       for (const ch of activeChannels) {

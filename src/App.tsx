@@ -260,12 +260,19 @@ export default function App() {
         setLoading(false);
         return;
       }
-      setUser(session?.user ?? null);
+      const currentState = useAuthStore.getState();
+      const sameUser = Boolean(session?.user?.id && currentState.user?.id === session.user.id);
+      if (!(event === "TOKEN_REFRESHED" && sameUser && currentState.profile)) {
+        setUser(session?.user ?? null);
+      }
       if (session?.user) {
         if (event === "INITIAL_SESSION" && activeProfileFetch?.userId === session.user.id) {
           return;
         }
-        const hadCache = hydrateCachedProfileIfAvailable(session.user);
+        if (event === "TOKEN_REFRESHED" && sameUser && currentState.profile) {
+          return;
+        }
+        const hadCache = (sameUser && Boolean(currentState.profile)) || hydrateCachedProfileIfAvailable(session.user);
         if (!hadCache) setLoading(true);
         void runProfileFetch(session.user.id, session.user);
       } else {
@@ -323,10 +330,15 @@ export default function App() {
       }
 
       if (resolvedProfile) {
-        setProfile(resolvedProfile);
+        const existingProfile = useAuthStore.getState().profile;
+        const serializedNext = JSON.stringify(resolvedProfile);
+        const serializedPrev = existingProfile ? JSON.stringify(existingProfile) : "";
+        if (serializedNext !== serializedPrev) {
+          setProfile(resolvedProfile);
+        }
         try {
           if (typeof window !== "undefined") {
-            window.sessionStorage.setItem(`oda_cached_profile_v1:${userId}`, JSON.stringify(resolvedProfile));
+            window.sessionStorage.setItem(`oda_cached_profile_v1:${userId}`, serializedNext);
           }
         } catch {
           // Ignore storage quota issues

@@ -643,13 +643,19 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [search, setSearch] = useState("");
   const lastLiveVersionRef = useRef<number>(liveVersion);
+  const lastOrdersSnapshotRef = useRef<string>(
+    (() => {
+      const cached = readOrdersCache();
+      return cached ? JSON.stringify(cached) : "";
+    })()
+  );
 
-  const fetchOrders = useCallback(async (opts?: { silent?: boolean }) => {
+  const fetchOrders = useCallback(async (opts?: { silent?: boolean; manual?: boolean }) => {
     if (!cacheKey) return;
     const cached = readOrdersCache();
     if (!cached && !opts?.silent) {
       setLoading(true);
-    } else {
+    } else if (opts?.manual) {
       setIsRefreshing(true);
     }
     try {
@@ -662,13 +668,17 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
       const json = await res.json().catch(() => null);
       if (res.ok && json?.success) {
         const list = json.orders || [];
-        setOrders(list);
-        try {
-          if (typeof window !== "undefined") {
-            window.sessionStorage.setItem(cacheKey, JSON.stringify(list));
+        const snapshot = JSON.stringify(list);
+        if (snapshot !== lastOrdersSnapshotRef.current) {
+          lastOrdersSnapshotRef.current = snapshot;
+          setOrders(list);
+          try {
+            if (typeof window !== "undefined") {
+              window.sessionStorage.setItem(cacheKey, snapshot);
+            }
+          } catch {
+            // Ignore quota errors
           }
-        } catch {
-          // Ignore quota errors
         }
       } else if (!cached) {
         notify.error(json?.error || "Failed to load parcels.");
@@ -677,7 +687,9 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
       if (!cached) notify.error("Network error loading parcels.");
     } finally {
       setLoading(false);
-      setIsRefreshing(false);
+      if (opts?.manual) {
+        setIsRefreshing(false);
+      }
     }
   }, [mode, cacheKey]);
 
@@ -685,10 +697,12 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
     if (!loadingPersonnel && personnel?.pickupPointId) {
       const cached = readOrdersCache();
       if (cached) {
+        const snapshot = JSON.stringify(cached);
+        lastOrdersSnapshotRef.current = snapshot;
         setOrders(cached);
         setLoading(false);
       }
-      fetchOrders();
+      void fetchOrders({ silent: Boolean(cached) });
     } else if (!loadingPersonnel) {
       setLoading(false);
     }
@@ -740,7 +754,7 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
             type="button"
             disabled={isRefreshing}
             onClick={() => {
-              fetchOrders({ silent: true });
+              void fetchOrders({ silent: true, manual: true });
               void refreshOverview();
             }}
             className="min-h-[42px] px-3 rounded-lg border border-[#E8DCC9] bg-[#FFFDF8] text-[#3A2418] hover:bg-[#FAF5EC] disabled:opacity-60"
@@ -839,13 +853,14 @@ export function DeliveryHistoryView() {
   const [loading, setLoading] = useState(!initialHistory);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const lastLiveVersionRef = useRef<number>(liveVersion);
+  const lastHistorySnapshotRef = useRef<string>(initialHistory ? JSON.stringify(initialHistory) : "");
 
-  const loadHistory = useCallback(async (opts?: { silent?: boolean }) => {
+  const loadHistory = useCallback(async (opts?: { silent?: boolean; manual?: boolean }) => {
     if (!cacheKey) return;
     const cached = readHistoryCache();
     if (!cached && !opts?.silent) {
       setLoading(true);
-    } else {
+    } else if (opts?.manual) {
       setIsRefreshing(true);
     }
     try {
@@ -858,28 +873,34 @@ export function DeliveryHistoryView() {
       if (res.ok && json?.success) {
         const nextCollections = json.collections || [];
         const nextAttempts = json.verificationAttempts || [];
-        setCollections(nextCollections);
-        setAttempts(nextAttempts);
-        try {
-          if (typeof window !== "undefined") {
-            window.sessionStorage.setItem(cacheKey, JSON.stringify({
-              collections: nextCollections,
-              attempts: nextAttempts
-            }));
+        const snapshot = JSON.stringify({
+          collections: nextCollections,
+          attempts: nextAttempts
+        });
+        if (snapshot !== lastHistorySnapshotRef.current) {
+          lastHistorySnapshotRef.current = snapshot;
+          setCollections(nextCollections);
+          setAttempts(nextAttempts);
+          try {
+            if (typeof window !== "undefined") {
+              window.sessionStorage.setItem(cacheKey, snapshot);
+            }
+          } catch {
+            // Ignore quota errors
           }
-        } catch {
-          // Ignore quota errors
         }
       }
     } finally {
       setLoading(false);
-      setIsRefreshing(false);
+      if (opts?.manual) {
+        setIsRefreshing(false);
+      }
     }
   }, [cacheKey]);
 
   useEffect(() => {
     if (!loadingPersonnel && personnel?.pickupPointId) {
-      loadHistory();
+      void loadHistory({ silent: Boolean(readHistoryCache()) });
     } else if (!loadingPersonnel) {
       setLoading(false);
     }
@@ -916,7 +937,7 @@ export function DeliveryHistoryView() {
         <button
           type="button"
           disabled={isRefreshing}
-          onClick={() => loadHistory({ silent: true })}
+          onClick={() => void loadHistory({ silent: true, manual: true })}
           className="px-3.5 py-2 rounded-lg border border-[#E8DCC9] bg-[#FFFDF8] text-sm font-medium text-[#3A2418] hover:bg-[#FAF5EC] inline-flex items-center gap-1.5 disabled:opacity-60"
         >
           <RefreshCw className={`w-4 h-4 ${isRefreshing ? "animate-spin text-[#C65A28]" : ""}`} />
@@ -999,7 +1020,7 @@ export function DeliveryProfileView() {
   useEffect(() => {
     setFullName(personnel?.fullName || "");
     setPhone(personnel?.phone || "");
-  }, [personnel]);
+  }, [personnel?.id, personnel?.fullName, personnel?.phone]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();

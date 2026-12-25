@@ -240,7 +240,11 @@ export function isNetworkError(error: unknown, isOffline?: boolean): boolean {
   );
 }
 
-export function isSessionExpiredError(error: unknown, httpStatus?: number): boolean {
+export function isSessionExpiredError(
+  error: unknown,
+  httpStatus?: number,
+  operation?: ErrorOperation
+): boolean {
   const { message, code, status } = extractRawMessageAndCode(error);
   const effectiveStatus = httpStatus ?? status;
   const lower = message.toLowerCase();
@@ -264,7 +268,20 @@ export function isSessionExpiredError(error: unknown, httpStatus?: number): bool
     return true;
   }
 
-  if (effectiveStatus === 401 && !lower.includes('invalid login') && !lower.includes('credential')) {
+  if (operation === 'login') {
+    return false;
+  }
+
+  if (
+    effectiveStatus === 401 &&
+    !lower.includes('invalid login') &&
+    !lower.includes('credential') &&
+    !lower.includes("couldn't sign you in") &&
+    !lower.includes('check your details') &&
+    !lower.includes('email not confirmed') &&
+    !codeLower.includes('invalid_credentials') &&
+    !codeLower.includes('email_not_confirmed')
+  ) {
     return true;
   }
 
@@ -333,7 +350,7 @@ export function normalizeHttpStatus(status: number, operation?: ErrorOperation):
     case 401:
       return {
         category: operation === 'login' ? 'auth' : 'session',
-        code: 'HTTP_401',
+        code: operation === 'login' ? 'INVALID_CREDENTIALS' : 'HTTP_401',
         customerMessage: operation === 'login' ? CUSTOMER_MESSAGES.login : CUSTOMER_MESSAGES.sessionExpired,
         retryable: false,
       };
@@ -479,7 +496,7 @@ export function normalizeError(error: unknown, context: ErrorContext = {}): Norm
   }
 
   // 2. Session expiration (Refresh Token / JWT expired)
-  if (isSessionExpiredError(error, effectiveStatus)) {
+  if (isSessionExpiredError(error, effectiveStatus, context.operation)) {
     return {
       category: 'session',
       code: 'SESSION_EXPIRED',
@@ -493,20 +510,21 @@ export function normalizeError(error: unknown, context: ErrorContext = {}): Norm
     };
   }
 
-  // 3. PayHero-specific error codes
+  // 3. PayHero-specific error codes (only when in payment flow or non-auth PayHero gateway error codes)
+  const isAuthOp = ['login', 'register', 'password_reset', 'otp', 'session'].includes(context.operation || '');
   if (
     context.operation?.startsWith('payment_') ||
     codeUpper.startsWith('PAYHERO_') ||
-    [
-      'INVALID_CREDENTIALS',
-      'INVALID_CHANNEL_ID',
-      'INSUFFICIENT_SERVICE_BALANCE',
-      'INVALID_PHONE',
-      'GATEWAY_UNAVAILABLE',
-      'CONFIG_MISSING',
-      'AMOUNT_MISMATCH',
-      'DUPLICATE_REFERENCE',
-    ].includes(codeUpper)
+    (!isAuthOp &&
+      [
+        'INVALID_CHANNEL_ID',
+        'INSUFFICIENT_SERVICE_BALANCE',
+        'INVALID_PHONE',
+        'GATEWAY_UNAVAILABLE',
+        'CONFIG_MISSING',
+        'AMOUNT_MISMATCH',
+        'DUPLICATE_REFERENCE',
+      ].includes(codeUpper))
   ) {
     const payStatus =
       (typeof error === 'object' && error !== null ? (error as any).status : undefined) ||

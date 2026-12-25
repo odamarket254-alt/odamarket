@@ -40,6 +40,14 @@ export interface DeveloperErrorLog {
  * Logs full technical diagnostics for developers in a structured format while
  * redacting passwords, OTPs, PINs, tokens, cookies, API keys, and sensitive payment details.
  */
+const EXPECTED_AUTH_REJECTION_CODES = new Set([
+  'INVALID_CREDENTIALS',
+  'EMAIL_NOT_CONFIRMED',
+  'ACCOUNT_DEACTIVATED',
+  'ACCOUNT_EXISTS',
+  'RATE_LIMITED',
+]);
+
 export function logClientDeveloperError(
   error: unknown,
   context: ErrorContext & { extra?: Record<string, unknown> } = {}
@@ -50,6 +58,10 @@ export function logClientDeveloperError(
     requestId,
     isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : context.isOffline,
   });
+
+  if (error instanceof AppHttpError && error.alreadyLogged) {
+    return normalized;
+  }
 
   const logPayload: DeveloperErrorLog = {
     timestamp: new Date().toISOString(),
@@ -65,7 +77,21 @@ export function logClientDeveloperError(
     context: context.extra ? redactSensitiveData(context.extra) : undefined,
   };
 
-  console.error(`[ODA ERROR] ${JSON.stringify(logPayload)}`);
+  const isAuthOp = ['login', 'register', 'otp', 'password_reset'].includes(context.operation || '');
+  const isExpectedAuthRejection =
+    isAuthOp &&
+    normalized.category === 'auth' &&
+    EXPECTED_AUTH_REJECTION_CODES.has(normalized.code);
+
+  if (isExpectedAuthRejection) {
+    console.warn(`[ODA AUTH NOTICE] ${JSON.stringify(logPayload)}`);
+  } else {
+    console.error(`[ODA ERROR] ${JSON.stringify(logPayload)}`);
+  }
+
+  if (error instanceof AppHttpError) {
+    error.alreadyLogged = true;
+  }
   return normalized;
 }
 
@@ -105,6 +131,7 @@ export class AppHttpError extends Error {
   public readonly errorCode?: string;
   public readonly requestId?: string;
   public readonly payload?: any;
+  public alreadyLogged: boolean = false;
 
   constructor(message: string, status: number, errorCode?: string, requestId?: string, payload?: any) {
     super(message);

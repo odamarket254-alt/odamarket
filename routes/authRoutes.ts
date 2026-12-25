@@ -1983,6 +1983,7 @@ router.post('/login-initiate', async (req, res) => {
       const msg = String(authError?.message || '');
       if (msg.toLowerCase().includes('email not confirmed')) {
         return res.status(401).json({
+          errorCode: 'EMAIL_NOT_CONFIRMED',
           error: CUSTOMER_MESSAGES.emailNotConfirmed,
           message: CUSTOMER_MESSAGES.emailNotConfirmed,
         });
@@ -1998,7 +1999,9 @@ router.post('/login-initiate', async (req, res) => {
         operation: 'login',
         httpStatus: 401,
       });
-      return res.status(401).json({
+      const responseStatus = norm.code === 'ACCOUNT_DEACTIVATED' ? 403 : 401;
+      return res.status(responseStatus).json({
+        errorCode: norm.code || 'INVALID_CREDENTIALS',
         error: norm.customerMessage || CUSTOMER_MESSAGES.login,
         message: norm.customerMessage || CUSTOMER_MESSAGES.login,
       });

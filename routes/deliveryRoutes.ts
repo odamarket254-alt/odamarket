@@ -2005,7 +2005,8 @@ export async function assignOrCreateDeliveryPersonnelService(
         email_confirm: true,
         app_metadata: {
           ...(authUser?.app_metadata || {}),
-          role: 'delivery_personnel'
+          role: 'delivery_personnel',
+          ...(autoApprove ? { is_deleted: false } : {})
         },
         user_metadata: {
           ...(authUser?.user_metadata || {}),
@@ -2013,6 +2014,7 @@ export async function assignOrCreateDeliveryPersonnelService(
           first_name: firstName,
           last_name: lastName,
           ...(resolvedPhone ? { phone: resolvedPhone } : {}),
+          ...(autoApprove ? { is_deleted: false } : {}),
           role: 'delivery_personnel'
         }
       };

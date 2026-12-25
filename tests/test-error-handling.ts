@@ -217,6 +217,23 @@ async function runTests() {
     );
     assert.equal(badLoginErr.isSessionExpired, false);
     assert.equal(badLoginErr.customerMessage, CUSTOMER_MESSAGES.login);
+
+    const badLogin401Err = normalizeError(
+      { message: CUSTOMER_MESSAGES.login, code: 'HTTP_401', status: 401 },
+      { operation: 'login', httpStatus: 401 }
+    );
+    assert.equal(badLogin401Err.isSessionExpired, false);
+    assert.equal(badLogin401Err.category, 'auth');
+    assert.equal(badLogin401Err.code, 'INVALID_CREDENTIALS');
+    assert.equal(badLogin401Err.customerMessage, CUSTOMER_MESSAGES.login);
+
+    const supabaseInvalidCredsErr = normalizeError(
+      { message: 'Invalid login credentials', code: 'invalid_credentials', status: 400 },
+      { operation: 'login', httpStatus: 401 }
+    );
+    assert.equal(supabaseInvalidCredsErr.category, 'auth');
+    assert.equal(supabaseInvalidCredsErr.code, 'INVALID_CREDENTIALS');
+    assert.equal(supabaseInvalidCredsErr.customerMessage, CUSTOMER_MESSAGES.login);
     pass('Session expiration & Supabase Auth error handling');
   }
 

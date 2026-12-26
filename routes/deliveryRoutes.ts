@@ -3,16 +3,26 @@ import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
+  computeAuthorizationTokenHash,
   computeLookupCodeHash,
+  computeSensitiveIdentityHash,
+  createThirdPartyAuthorizationToken,
+  decryptSensitiveIdentityValue,
+  encryptSensitiveIdentityValue,
   ensureOrderPickupVerificationCode,
   extractOrderPickupMeta,
+  maskIdentificationNumber,
   maskPhoneNumber,
   maskPickupCodeForAudit,
   normalizePickupCodeInput,
   safeParseOrderNotes,
   verifyPickupCodeTimingSafe
 } from './pickupCodeService.js';
-import { sendOrderStatusEmailForOrder } from '../emailService.js';
+import {
+  sendOrderStatusEmailForOrder,
+  sendThirdPartyCollectionAuthorizationEmail,
+  isValidCustomerEmail
+} from '../emailService.js';
 import { sendSafeApiError, logServerError } from './apiErrorHandler.js';
 import { CUSTOMER_MESSAGES } from '../src/lib/errorMapper.js';
 
@@ -78,6 +88,32 @@ export interface VerifiedParcelPreview {
   parcelStatus: string;
 }
 
+export type RepresentativeIdType =
+  | 'national_id'
+  | 'passport'
+  | 'driving_license'
+  | 'alien_id'
+  | 'military_id'
+  | 'student_id'
+  | 'other';
+
+export interface ActiveThirdPartyAuthorizationSummary {
+  id: string;
+  orderId: string;
+  orderReference: string;
+  representativeFullName: string;
+  representativePhoneMasked: string;
+  representativeIdType: RepresentativeIdType;
+  representativeIdMasked: string | null;
+  relationshipToBuyer: string | null;
+  authorizationStatus: 'pending' | 'approved' | 'declined' | 'expired' | 'consumed' | 'cancelled';
+  requestedAt: string;
+  respondedAt: string | null;
+  expiresAt: string;
+  consumedAt: string | null;
+  attendantName: string;
+}
+
 export interface VerifyPickupResult {
   valid: boolean;
   outcome: VerificationOutcome;
@@ -85,6 +121,7 @@ export interface VerifyPickupResult {
   httpStatus?: number;
   parcel?: VerifiedParcelPreview;
   collectedAt?: string | null;
+  activeAuthorization?: ActiveThirdPartyAuthorizationSummary | null;
 }
 
 export interface CollectParcelResult {
@@ -614,6 +651,140 @@ async function logVerificationAttempt(
   }
 }
 
+const VALID_REP_ID_TYPES: RepresentativeIdType[] = [
+  'national_id',
+  'passport',
+  'driving_license',
+  'alien_id',
+  'military_id',
+  'student_id',
+  'other'
+];
+
+async function resolveBuyerEmailServerOnly(
+  supabase: SupabaseClient,
+  order: any
+): Promise<string | null> {
+  const notes = safeParseOrderNotes(order?.notes);
+  const noteEmail = String(
+    notes?.contactDetails?.userEmail ||
+    notes?.contactDetails?.email ||
+    order?.customer_email ||
+    ''
+  ).trim().toLowerCase();
+  if (isValidCustomerEmail(noteEmail)) {
+    return noteEmail;
+  }
+
+  if (order?.user_id) {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('email')
+      .eq('id', order.user_id)
+      .maybeSingle();
+    if (profile?.email && isValidCustomerEmail(profile.email)) {
+      return String(profile.email).trim().toLowerCase();
+    }
+
+    try {
+      const { data: authRes } = await supabase.auth.admin.getUserById(order.user_id);
+      const authEmail = authRes?.user?.email;
+      if (authEmail && isValidCustomerEmail(authEmail)) {
+        return String(authEmail).trim().toLowerCase();
+      }
+    } catch {
+      // Ignore auth lookup errors
+    }
+  }
+  return null;
+}
+
+async function logThirdPartyIdentityAccess(
+  supabase: SupabaseClient,
+  params: {
+    actorUserId?: string | null;
+    actorRole: string;
+    actorName: string;
+    action:
+      | 'authorization_requested'
+      | 'buyer_approved'
+      | 'buyer_declined'
+      | 'handover_recorded'
+      | 'admin_viewed_records'
+      | 'admin_revealed_id'
+      | 'retention_redacted';
+    recordId?: string | null;
+    orderId?: string | null;
+    orderReference?: string | null;
+    details?: Record<string, any> | null;
+    ipAddress?: string | null;
+  }
+): Promise<void> {
+  try {
+    await supabase.from('third_party_identity_access_logs').insert({
+      actor_user_id: params.actorUserId || null,
+      actor_role: String(params.actorRole || 'system').slice(0, 60),
+      actor_name: String(params.actorName || 'System').slice(0, 120),
+      action: params.action,
+      record_id: params.recordId || null,
+      order_id: params.orderId || null,
+      order_reference: params.orderReference ? String(params.orderReference).slice(0, 64) : null,
+      details: params.details || null,
+      ip_address: params.ipAddress || null
+    });
+  } catch {
+    // Non-fatal if migration hasn't been applied yet
+  }
+}
+
+function projectAuthorizationForAttendant(row: any): ActiveThirdPartyAuthorizationSummary | null {
+  if (!row) return null;
+  let status = row.authorization_status;
+  if (status === 'pending' && row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) {
+    status = 'expired';
+  }
+  return {
+    id: row.id,
+    orderId: row.order_id,
+    orderReference: row.order_reference,
+    representativeFullName: row.representative_full_name,
+    representativePhoneMasked: maskPhoneNumber(row.representative_phone),
+    representativeIdType: row.representative_id_type,
+    representativeIdMasked: row.representative_id_masked || null,
+    relationshipToBuyer: row.relationship_to_buyer || null,
+    authorizationStatus: status,
+    requestedAt: row.requested_at,
+    respondedAt: row.responded_at || null,
+    expiresAt: row.expires_at,
+    consumedAt: row.consumed_at || null,
+    attendantName: row.requested_by_attendant_name
+  };
+}
+
+async function fetchLatestOrderAuthorization(
+  supabase: SupabaseClient,
+  orderId: string
+): Promise<ActiveThirdPartyAuthorizationSummary | null> {
+  try {
+    const { data, error } = await supabase
+      .from('third_party_collection_authorizations')
+      .select('id, order_id, order_reference, representative_full_name, representative_phone, representative_id_type, representative_id_masked, relationship_to_buyer, authorization_status, requested_at, responded_at, expires_at, consumed_at, requested_by_attendant_name')
+      .eq('order_id', orderId)
+      .neq('authorization_status', 'cancelled')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingRelationOrColumnError(error)) return null;
+      return null;
+    }
+    return projectAuthorizationForAttendant(data);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Pure server-side 9-point verification engine.
  * Exported so both HTTP endpoints and automated tests execute the exact same verification logic.
@@ -1009,6 +1180,8 @@ export async function verifyOrderPickupCodeService(
     parcelStatus: 'Ready for Collection'
   };
 
+  const activeAuthorization = await fetchLatestOrderAuthorization(supabase, order.id);
+
   if (!auditMeta.skipAuditLog) {
     await logVerificationAttempt(supabase, {
       personnel,
@@ -1024,9 +1197,367 @@ export async function verifyOrderPickupCodeService(
   return {
     valid: true,
     outcome: 'Valid Order – Ready for Collection',
-    reason: 'Order and pickup code verified. Verify receiver name and masked phone before releasing parcel.',
+    reason: 'Order and pickup code verified. Select collection type and verify receiver identity before releasing parcel.',
     httpStatus: 200,
-    parcel
+    parcel,
+    activeAuthorization
+  };
+}
+
+/**
+ * Initiates a third-party collection authorization request and emails the original buyer.
+ * Never exposes the buyer's email address or personal account details back to the attendant/representative.
+ */
+export async function requestThirdPartyAuthorizationService(
+  supabase: SupabaseClient,
+  personnel: PersonnelContext,
+  input: {
+    orderId: string;
+    pickupCode: string;
+    representativeFullName: string;
+    representativePhone: string;
+    representativeIdType: string;
+    representativeIdNumber?: string;
+    relationshipToBuyer?: string;
+    appBaseUrl?: string;
+  },
+  auditMeta: { ipAddress?: string; userAgent?: string } = {},
+  deps: { sendEmailFn?: typeof sendThirdPartyCollectionAuthorizationEmail } = {}
+): Promise<{
+  success: boolean;
+  httpStatus: number;
+  error?: string;
+  authorization?: ActiveThirdPartyAuthorizationSummary | null;
+  emailDispatched?: boolean;
+  _testApprovalToken?: string;
+}> {
+  const repName = String(input.representativeFullName || '').trim();
+  const repPhone = String(input.representativePhone || '').trim();
+  const repIdType = String(input.representativeIdType || '').trim().toLowerCase() as RepresentativeIdType;
+  const repIdNumber = String(input.representativeIdNumber || '').trim();
+  const relationship = String(input.relationshipToBuyer || '').trim();
+
+  if (!repName || repName.length < 2) {
+    return { success: false, httpStatus: 400, error: "Please enter the representative's full legal name." };
+  }
+  const phoneDigits = repPhone.replace(/\D/g, '');
+  if (!repPhone || phoneDigits.length < 7) {
+    return { success: false, httpStatus: 400, error: "Please enter an active phone number for the representative." };
+  }
+  if (!VALID_REP_ID_TYPES.includes(repIdType)) {
+    return { success: false, httpStatus: 400, error: 'Please select a valid identification document type.' };
+  }
+  if (!input.orderId || !UUID_REGEX.test(String(input.orderId).trim())) {
+    return { success: false, httpStatus: 400, error: 'Valid order ID is required.' };
+  }
+
+  const orderId = String(input.orderId).trim();
+
+  // Re-verify all 9 parcel pickup conditions before initiating buyer authorization
+  const verifyRes = await verifyOrderPickupCodeService(
+    supabase,
+    personnel,
+    { pickupCode: input.pickupCode, orderReference: orderId },
+    { ...auditMeta, skipAuditLog: true }
+  );
+
+  if (!verifyRes.valid || !verifyRes.parcel) {
+    return {
+      success: false,
+      httpStatus: verifyRes.httpStatus || 409,
+      error: verifyRes.reason
+    };
+  }
+
+  const { data: order } = await supabase
+    .from('orders')
+    .select('id, user_id, order_number, notes, pickup_point_id')
+    .eq('id', orderId)
+    .maybeSingle();
+
+  if (!order) {
+    return { success: false, httpStatus: 404, error: 'Order not found.' };
+  }
+
+  const buyerEmail = await resolveBuyerEmailServerOnly(supabase, order);
+  if (!buyerEmail) {
+    return {
+      success: false,
+      httpStatus: 400,
+      error: 'The original buyer does not have a valid registered email address to authorize third-party collection.'
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const expiresAtIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const { rawToken, tokenHash } = createThirdPartyAuthorizationToken();
+
+  const idMasked = repIdNumber ? maskIdentificationNumber(repIdNumber) : null;
+  const idCiphertext = repIdNumber ? encryptSensitiveIdentityValue(repIdNumber) : null;
+  const idHash = repIdNumber ? computeSensitiveIdentityHash(repIdNumber) : null;
+
+  // Supersede any existing pending authorization requests on this order
+  await supabase
+    .from('third_party_collection_authorizations')
+    .update({ authorization_status: 'cancelled', updated_at: nowIso })
+    .eq('order_id', orderId)
+    .eq('authorization_status', 'pending');
+
+  const { data: createdAuth, error: insertErr } = await supabase
+    .from('third_party_collection_authorizations')
+    .insert({
+      order_id: orderId,
+      order_reference: verifyRes.parcel.orderNumber,
+      buyer_user_id: order.user_id || null,
+      pickup_point_id: personnel.pickup_point_id!,
+      requested_by_personnel_id: personnel.id,
+      requested_by_attendant_name: personnel.full_name,
+      representative_full_name: repName.slice(0, 120),
+      representative_phone: repPhone.slice(0, 40),
+      representative_id_type: repIdType,
+      representative_id_ciphertext: idCiphertext,
+      representative_id_hash: idHash,
+      representative_id_masked: idMasked,
+      relationship_to_buyer: relationship ? relationship.slice(0, 80) : null,
+      approval_token_hash: tokenHash,
+      authorization_status: 'pending',
+      requested_at: nowIso,
+      expires_at: expiresAtIso
+    })
+    .select('*')
+    .single();
+
+  if (insertErr) {
+    if (isMissingRelationOrColumnError(insertErr)) {
+      return {
+        success: false,
+        httpStatus: 500,
+        error: 'Third-party collection tables are not yet migrated. Please ask an administrator to apply the latest Supabase migration.'
+      };
+    }
+    throw insertErr;
+  }
+
+  const emailFn = deps.sendEmailFn || sendThirdPartyCollectionAuthorizationEmail;
+  const emailRes = await emailFn({
+    buyerEmail,
+    buyerName: verifyRes.parcel.customerName,
+    orderNumber: verifyRes.parcel.orderNumber,
+    pickupPointName: verifyRes.parcel.pickupPointName,
+    representativeName: repName.slice(0, 120),
+    representativePhoneMasked: maskPhoneNumber(repPhone),
+    representativeIdType: repIdType,
+    relationshipToBuyer: relationship ? relationship.slice(0, 80) : null,
+    attendantName: personnel.full_name,
+    authorizationToken: rawToken,
+    expiresAtIso,
+    authorizationId: createdAuth.id,
+    appBaseUrl: input.appBaseUrl
+  });
+
+  if (!emailRes.success) {
+    // Cancel pending request if authorization email could not be sent
+    await supabase
+      .from('third_party_collection_authorizations')
+      .update({ authorization_status: 'cancelled', updated_at: new Date().toISOString() })
+      .eq('id', createdAuth.id);
+
+    return {
+      success: false,
+      httpStatus: 502,
+      error: emailRes.error || 'Could not deliver the authorization email to the original buyer.'
+    };
+  }
+
+  await supabase
+    .from('third_party_collection_authorizations')
+    .update({
+      email_sent_at: emailRes.sentAt || nowIso,
+      email_resend_id: emailRes.resendId || null,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', createdAuth.id);
+
+  // Also record in-app notification for the buyer (never exposes buyer email)
+  if (order.user_id) {
+    void supabase
+      .from('notifications')
+      .insert({
+        user_id: order.user_id,
+        order_id: orderId,
+        title: 'Third-Party Collection Approval Needed',
+        message: `${repName} requested to collect Order ${verifyRes.parcel.orderNumber} at ${verifyRes.parcel.pickupPointName}. Check your email to approve or decline.`,
+        type: `third_party_auth_request:${createdAuth.id}`,
+        is_read: false
+      })
+      .then(() => {});
+  }
+
+  await logThirdPartyIdentityAccess(supabase, {
+    actorUserId: personnel.user_id,
+    actorRole: 'delivery_personnel',
+    actorName: personnel.full_name,
+    action: 'authorization_requested',
+    recordId: createdAuth.id,
+    orderId,
+    orderReference: verifyRes.parcel.orderNumber,
+    details: {
+      pickupPointId: personnel.pickup_point_id,
+      representativeName: repName,
+      representativeIdType: repIdType,
+      hasIdNumber: Boolean(repIdNumber)
+    },
+    ipAddress: auditMeta.ipAddress || null
+  });
+
+  await broadcastDeliveryHubUpdate(supabase, [personnel.pickup_point_id], {
+    type: 'third_party_auth_requested',
+    orderId,
+    pickupPointId: personnel.pickup_point_id,
+    personnelId: personnel.id
+  });
+
+  return {
+    success: true,
+    httpStatus: 201,
+    authorization: projectAuthorizationForAttendant(createdAuth),
+    emailDispatched: true,
+    ...(deps.sendEmailFn ? { _testApprovalToken: rawToken } : {})
+  };
+}
+
+/**
+ * Processes explicit original buyer approval or decline from their confirmation email link.
+ */
+export async function respondThirdPartyAuthorizationService(
+  supabase: SupabaseClient,
+  input: { token: string; decision: 'approve' | 'decline' },
+  auditMeta: { ipAddress?: string; userAgent?: string } = {}
+): Promise<{
+  success: boolean;
+  httpStatus: number;
+  error?: string;
+  authorization?: ActiveThirdPartyAuthorizationSummary | null;
+}> {
+  const cleanToken = String(input.token || '').trim();
+  const decision = input.decision;
+  if (!cleanToken || cleanToken.length < 20) {
+    return { success: false, httpStatus: 400, error: 'Invalid or incomplete authorization token.' };
+  }
+  if (decision !== 'approve' && decision !== 'decline') {
+    return { success: false, httpStatus: 400, error: 'Decision must be either "approve" or "decline".' };
+  }
+
+  const tokenHash = computeAuthorizationTokenHash(cleanToken);
+  const { data: authRow, error } = await supabase
+    .from('third_party_collection_authorizations')
+    .select('*')
+    .eq('approval_token_hash', tokenHash)
+    .maybeSingle();
+
+  if (error || !authRow) {
+    return { success: false, httpStatus: 404, error: 'Authorization request was not found or is invalid.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  if (authRow.authorization_status === 'consumed' || authRow.consumed_at) {
+    return {
+      success: false,
+      httpStatus: 409,
+      error: 'This parcel authorization has already been used for collection.',
+      authorization: projectAuthorizationForAttendant(authRow)
+    };
+  }
+  if (authRow.authorization_status === 'cancelled') {
+    return {
+      success: false,
+      httpStatus: 409,
+      error: 'This authorization request was superseded by a newer request.',
+      authorization: projectAuthorizationForAttendant(authRow)
+    };
+  }
+  if (authRow.authorization_status === 'expired' || new Date(authRow.expires_at).getTime() <= Date.now()) {
+    await supabase
+      .from('third_party_collection_authorizations')
+      .update({ authorization_status: 'expired', updated_at: nowIso })
+      .eq('id', authRow.id)
+      .eq('authorization_status', 'pending');
+    return {
+      success: false,
+      httpStatus: 410,
+      error: 'This authorization link has expired. Please ask the pickup attendant to send a fresh request.',
+      authorization: projectAuthorizationForAttendant({ ...authRow, authorization_status: 'expired' })
+    };
+  }
+
+  // Ensure order is still valid for collection
+  const { data: order } = await supabase
+    .from('orders')
+    .select('id, status, collected_at, pickup_code_used_at, notes')
+    .eq('id', authRow.order_id)
+    .maybeSingle();
+
+  if (!order || isOrderCancelled(order) || isOrderAlreadyCollected(order)) {
+    return {
+      success: false,
+      httpStatus: 409,
+      error: 'This order is already collected or cancelled and can no longer be authorized.',
+      authorization: projectAuthorizationForAttendant(authRow)
+    };
+  }
+
+  // Allow idempotent re-confirm of identical choice OR atomic transition from pending
+  if (authRow.authorization_status === 'approved' || authRow.authorization_status === 'declined') {
+    return {
+      success: true,
+      httpStatus: 200,
+      authorization: projectAuthorizationForAttendant(authRow)
+    };
+  }
+
+  const nextStatus = decision === 'approve' ? 'approved' : 'declined';
+  const { data: updated, error: updErr } = await supabase
+    .from('third_party_collection_authorizations')
+    .update({
+      authorization_status: nextStatus,
+      responded_at: nowIso,
+      response_ip: auditMeta.ipAddress || null,
+      response_user_agent: auditMeta.userAgent ? String(auditMeta.userAgent).slice(0, 255) : null,
+      updated_at: nowIso
+    })
+    .eq('id', authRow.id)
+    .eq('authorization_status', 'pending')
+    .select('*')
+    .maybeSingle();
+
+  if (updErr) throw updErr;
+  const finalRow = updated || authRow;
+
+  await logThirdPartyIdentityAccess(supabase, {
+    actorUserId: authRow.buyer_user_id || null,
+    actorRole: 'buyer',
+    actorName: 'Original Buyer',
+    action: decision === 'approve' ? 'buyer_approved' : 'buyer_declined',
+    recordId: authRow.id,
+    orderId: authRow.order_id,
+    orderReference: authRow.order_reference,
+    details: {
+      representativeName: authRow.representative_full_name,
+      pickupPointId: authRow.pickup_point_id
+    },
+    ipAddress: auditMeta.ipAddress || null
+  });
+
+  await broadcastDeliveryHubUpdate(supabase, [authRow.pickup_point_id], {
+    type: decision === 'approve' ? 'third_party_auth_approved' : 'third_party_auth_declined',
+    orderId: authRow.order_id,
+    pickupPointId: authRow.pickup_point_id
+  });
+
+  return {
+    success: true,
+    httpStatus: 200,
+    authorization: projectAuthorizationForAttendant(finalRow)
   };
 }
 
@@ -1043,14 +1574,21 @@ export async function confirmParcelHandoverService(
     pickupCode: string;
     receiverIdentityConfirmed: boolean;
     handoverNotes?: string;
+    collectionType?: 'original_buyer' | 'authorized_representative';
+    authorizationId?: string;
   },
   auditMeta: { ipAddress?: string; userAgent?: string } = {}
 ): Promise<CollectParcelResult> {
+  const collectionType = input.collectionType === 'authorized_representative' ? 'authorized_representative' : 'original_buyer';
+
   if (!input.receiverIdentityConfirmed) {
     return {
       success: false,
       outcome: 'Invalid Order Code',
-      message: 'Please confirm that the receiver identity matches the registered buyer details before completing handover.',
+      message:
+        collectionType === 'authorized_representative'
+          ? 'Please confirm that the representative identity matches the buyer-approved authorization before releasing the parcel.'
+          : 'Please confirm that the receiver identity matches the registered buyer details before completing handover.',
       httpStatus: 400
     };
   }
@@ -1092,7 +1630,89 @@ export async function confirmParcelHandoverService(
     };
   }
 
-  // Load current notes so we merge sub_status cleanly without losing historical metadata
+  // Enforce explicit buyer authorization when collecting via a third-party representative
+  let approvedAuth: any = null;
+  if (collectionType === 'authorized_representative') {
+    const authId = String(input.authorizationId || '').trim();
+    if (!UUID_REGEX.test(authId)) {
+      return {
+        success: false,
+        outcome: 'Invalid Order Code',
+        message: 'A valid buyer-approved third-party authorization is required before releasing the parcel to a representative.',
+        httpStatus: 403
+      };
+    }
+
+    const { data: authRow, error: authFetchErr } = await supabase
+      .from('third_party_collection_authorizations')
+      .select('*')
+      .eq('id', authId)
+      .eq('order_id', orderId)
+      .eq('pickup_point_id', personnel.pickup_point_id!)
+      .maybeSingle();
+
+    if (authFetchErr && isMissingRelationOrColumnError(authFetchErr)) {
+      return {
+        success: false,
+        outcome: 'Invalid Order Code',
+        message: 'Third-party collection database migration is required before third-party handover.',
+        httpStatus: 500
+      };
+    }
+
+    if (!authRow) {
+      return {
+        success: false,
+        outcome: 'Invalid Order Code',
+        message: 'No matching third-party collection authorization was found for this order.',
+        httpStatus: 403
+      };
+    }
+
+    if (authRow.authorization_status === 'declined') {
+      return {
+        success: false,
+        outcome: 'Invalid Order Code',
+        message: 'The original buyer declined this third-party collection request. Handover is strictly blocked.',
+        httpStatus: 403
+      };
+    }
+
+    if (authRow.authorization_status === 'consumed' || authRow.consumed_at) {
+      return {
+        success: false,
+        outcome: 'Already Collected',
+        message: 'This third-party authorization has already been consumed.',
+        httpStatus: 409
+      };
+    }
+
+    if (authRow.authorization_status !== 'approved') {
+      return {
+        success: false,
+        outcome: 'Invalid Order Code',
+        message: 'Parcel cannot be released until the original buyer explicitly approves the authorization email.',
+        httpStatus: 403
+      };
+    }
+
+    if (authRow.expires_at && new Date(authRow.expires_at).getTime() <= Date.now()) {
+      await supabase
+        .from('third_party_collection_authorizations')
+        .update({ authorization_status: 'expired', updated_at: new Date().toISOString() })
+        .eq('id', authRow.id);
+      return {
+        success: false,
+        outcome: 'Invalid Order Code',
+        message: 'The buyer authorization has expired. Please request a fresh buyer email approval.',
+        httpStatus: 403
+      };
+    }
+
+    approvedAuth = authRow;
+  }
+
+  // Load current notes so we merge sub_status cleanly without changing original buyer ownership (user_id)
   const { data: currentOrder } = await supabase
     .from('orders')
     .select('id, user_id, order_number, notes')
@@ -1116,15 +1736,21 @@ export async function confirmParcelHandoverService(
     _pickup_meta: {
       ...(parsedNotes._pickup_meta || {}),
       collection_status: 'collected',
+      collection_type: collectionType,
       used_at: nowIso,
       invalidated_at: nowIso,
       collected_at: nowIso,
       collected_by_personnel_id: personnel.id,
+      actual_collector_name:
+        collectionType === 'authorized_representative' && approvedAuth
+          ? approvedAuth.representative_full_name
+          : verifyResult.parcel.customerName,
       ciphertext: null
     }
   };
 
   // Atomic conditional update: succeeds ONLY if collected_at & pickup_code_used_at are still NULL
+  // Order ownership (user_id) strictly remains the original buyer!
   const { data: claimedOrder, error: updateErr } = await supabase
     .from('orders')
     .update({
@@ -1176,25 +1802,121 @@ export async function confirmParcelHandoverService(
     };
   }
 
+  const actualCollectorName =
+    collectionType === 'authorized_representative' && approvedAuth
+      ? approvedAuth.representative_full_name
+      : verifyResult.parcel.customerName;
+  const actualCollectorMaskedPhone =
+    collectionType === 'authorized_representative' && approvedAuth
+      ? maskPhoneNumber(approvedAuth.representative_phone)
+      : verifyResult.parcel.maskedPhone;
+
+  // Consume approved third-party authorization & create dedicated third-party collection record
+  if (collectionType === 'authorized_representative' && approvedAuth) {
+    await supabase
+      .from('third_party_collection_authorizations')
+      .update({
+        authorization_status: 'consumed',
+        consumed_at: nowIso,
+        updated_at: nowIso
+      })
+      .eq('id', approvedAuth.id)
+      .eq('authorization_status', 'approved');
+
+    const retentionExpiresIso = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
+    const { data: tpRecord } = await supabase
+      .from('third_party_collection_records')
+      .insert({
+        order_id: orderId,
+        order_reference: verifyResult.parcel.orderNumber,
+        authorization_id: approvedAuth.id,
+        pickup_point_id: personnel.pickup_point_id!,
+        pickup_point_name: verifyResult.parcel.pickupPointName,
+        delivery_personnel_id: personnel.id,
+        attendant_name: personnel.full_name,
+        original_buyer_user_id: claimedOrder.user_id || null,
+        original_buyer_name: verifyResult.parcel.customerName,
+        original_buyer_masked_phone: verifyResult.parcel.maskedPhone,
+        representative_full_name: approvedAuth.representative_full_name,
+        representative_phone: approvedAuth.representative_phone,
+        representative_id_type: approvedAuth.representative_id_type,
+        representative_id_masked: approvedAuth.representative_id_masked || null,
+        representative_id_ciphertext: approvedAuth.representative_id_ciphertext || null,
+        representative_id_hash: approvedAuth.representative_id_hash || null,
+        relationship_to_buyer: approvedAuth.relationship_to_buyer || null,
+        authorization_status: 'approved',
+        authorized_at: approvedAuth.responded_at || nowIso,
+        collected_at: nowIso,
+        notes: input.handoverNotes ? String(input.handoverNotes).trim().slice(0, 500) : null,
+        retention_expires_at: retentionExpiresIso
+      })
+      .select('id')
+      .maybeSingle();
+
+    await logThirdPartyIdentityAccess(supabase, {
+      actorUserId: personnel.user_id,
+      actorRole: 'delivery_personnel',
+      actorName: personnel.full_name,
+      action: 'handover_recorded',
+      recordId: tpRecord?.id || approvedAuth.id,
+      orderId,
+      orderReference: verifyResult.parcel.orderNumber,
+      details: {
+        originalBuyerName: verifyResult.parcel.customerName,
+        representativeName: approvedAuth.representative_full_name,
+        authorizationId: approvedAuth.id,
+        pickupPointName: verifyResult.parcel.pickupPointName
+      },
+      ipAddress: auditMeta.ipAddress || null
+    });
+  }
+
   // Insert immutable audit log entry (UNIQUE on order_id also prevents race conditions at DB level)
-  const { data: auditRow, error: auditErr } = await supabase
+  const baseAuditInsert: Record<string, any> = {
+    order_id: orderId,
+    order_reference: verifyResult.parcel.orderNumber,
+    delivery_personnel_id: personnel.id,
+    attendant_name: personnel.full_name,
+    pickup_point_id: personnel.pickup_point_id!,
+    pickup_point_name: verifyResult.parcel.pickupPointName,
+    verification_method:
+      collectionType === 'authorized_representative' ? 'email_pickup_code_representative' : 'email_pickup_code',
+    receiver_name: actualCollectorName,
+    masked_phone: actualCollectorMaskedPhone,
+    receiver_identity_confirmed: true,
+    notes: input.handoverNotes ? String(input.handoverNotes).trim().slice(0, 500) : null,
+    collected_at: nowIso,
+    collection_type: collectionType,
+    authorization_id: approvedAuth?.id || null,
+    original_buyer_name: verifyResult.parcel.customerName,
+    actual_collector_name: actualCollectorName,
+    actual_collector_phone: actualCollectorMaskedPhone
+  };
+
+  let { data: auditRow, error: auditErr } = await supabase
     .from('parcel_collection_audits')
-    .insert({
-      order_id: orderId,
-      order_reference: verifyResult.parcel.orderNumber,
-      delivery_personnel_id: personnel.id,
-      attendant_name: personnel.full_name,
-      pickup_point_id: personnel.pickup_point_id!,
-      pickup_point_name: verifyResult.parcel.pickupPointName,
-      verification_method: 'email_pickup_code',
-      receiver_name: verifyResult.parcel.customerName,
-      masked_phone: verifyResult.parcel.maskedPhone,
-      receiver_identity_confirmed: true,
-      notes: input.handoverNotes ? String(input.handoverNotes).trim().slice(0, 500) : null,
-      collected_at: nowIso
-    })
+    .insert(baseAuditInsert)
     .select('*')
     .single();
+
+  if (auditErr && isMissingRelationOrColumnError(auditErr)) {
+    // Graceful fallback if optional third-party columns on parcel_collection_audits aren't migrated yet
+    const {
+      collection_type: _ct,
+      authorization_id: _aid,
+      original_buyer_name: _obn,
+      actual_collector_name: _acn,
+      actual_collector_phone: _acp,
+      ...legacyAuditInsert
+    } = baseAuditInsert;
+    const retryRes = await supabase
+      .from('parcel_collection_audits')
+      .insert(legacyAuditInsert)
+      .select('*')
+      .single();
+    auditRow = retryRes.data;
+    auditErr = retryRes.error;
+  }
 
   if (auditErr) {
     if (String(auditErr.code || '') === '23505') {
@@ -1214,7 +1936,10 @@ export async function confirmParcelHandoverService(
     submittedCode: input.pickupCode,
     orderId,
     outcome: 'Parcel Collected',
-    reason: `Handed over to ${verifyResult.parcel.customerName} (${verifyResult.parcel.maskedPhone}) at ${verifyResult.parcel.pickupPointName}.`,
+    reason:
+      collectionType === 'authorized_representative'
+        ? `Handed over to authorized representative ${actualCollectorName} (${actualCollectorMaskedPhone}) on behalf of ${verifyResult.parcel.customerName} at ${verifyResult.parcel.pickupPointName}.`
+        : `Handed over to ${verifyResult.parcel.customerName} (${verifyResult.parcel.maskedPhone}) at ${verifyResult.parcel.pickupPointName}.`,
     ...auditMeta
   });
 
@@ -1227,7 +1952,10 @@ export async function confirmParcelHandoverService(
           user_id: claimedOrder.user_id,
           order_id: orderId,
           title: 'Parcel Collected',
-          message: `Your order ${verifyResult.parcel.orderNumber} was collected at ${verifyResult.parcel.pickupPointName}. Thank you for shopping with ODA Market.`,
+          message:
+            collectionType === 'authorized_representative'
+              ? `Your order ${verifyResult.parcel.orderNumber} was collected by your authorized representative (${actualCollectorName}) at ${verifyResult.parcel.pickupPointName}.`
+              : `Your order ${verifyResult.parcel.orderNumber} was collected at ${verifyResult.parcel.pickupPointName}. Thank you for shopping with ODA Market.`,
           type: `order_status:delivered:${orderId}`,
           is_read: false
         })
@@ -1248,8 +1976,11 @@ export async function confirmParcelHandoverService(
           adminIds.map((adminId) => ({
             user_id: adminId,
             order_id: orderId,
-            title: 'Parcel Handed Over',
-            message: `Order ${verifyResult.parcel!.orderNumber} collected at ${verifyResult.parcel!.pickupPointName} (Verified by ${personnel.full_name}).`,
+            title: collectionType === 'authorized_representative' ? 'Third-Party Parcel Handed Over' : 'Parcel Handed Over',
+            message:
+              collectionType === 'authorized_representative'
+                ? `Order ${verifyResult.parcel!.orderNumber} collected by representative ${actualCollectorName} (Buyer: ${verifyResult.parcel!.customerName}) at ${verifyResult.parcel!.pickupPointName} · Attendant: ${personnel.full_name}.`
+                : `Order ${verifyResult.parcel!.orderNumber} collected at ${verifyResult.parcel!.pickupPointName} (Verified by ${personnel.full_name}).`,
             type: `admin_parcel_collected:${orderId}`,
             is_read: false
           }))
@@ -1269,7 +2000,7 @@ export async function confirmParcelHandoverService(
 
   // Push realtime update to this pickup hub and admin monitors
   await broadcastDeliveryHubUpdate(supabase, [personnel.pickup_point_id], {
-    type: 'parcel_collected',
+    type: collectionType === 'authorized_representative' ? 'third_party_parcel_collected' : 'parcel_collected',
     orderId,
     pickupPointId: personnel.pickup_point_id,
     personnelId: personnel.id
@@ -1278,15 +2009,21 @@ export async function confirmParcelHandoverService(
   return {
     success: true,
     outcome: 'Parcel Collected',
-    message: `Parcel ${verifyResult.parcel.orderNumber} handed over and pickup code permanently invalidated.`,
+    message:
+      collectionType === 'authorized_representative'
+        ? `Parcel ${verifyResult.parcel.orderNumber} handed over to authorized representative ${actualCollectorName} and pickup code permanently invalidated.`
+        : `Parcel ${verifyResult.parcel.orderNumber} handed over and pickup code permanently invalidated.`,
     httpStatus: 200,
     auditRecord: auditRow || {
       order_id: orderId,
       order_reference: verifyResult.parcel.orderNumber,
       attendant_name: personnel.full_name,
       pickup_point_name: verifyResult.parcel.pickupPointName,
-      receiver_name: verifyResult.parcel.customerName,
-      masked_phone: verifyResult.parcel.maskedPhone,
+      receiver_name: actualCollectorName,
+      masked_phone: actualCollectorMaskedPhone,
+      collection_type: collectionType,
+      original_buyer_name: verifyResult.parcel.customerName,
+      actual_collector_name: actualCollectorName,
       collected_at: nowIso
     }
   };
@@ -1305,6 +2042,8 @@ function projectSafeOrderForPersonnel(order: any, items: any[], buyer: { custome
   else if (!paid) collectionStatus = 'Payment Pending';
   else if (ready) collectionStatus = 'Ready for Collection';
 
+  const rawPickupMeta = safeParseOrderNotes(order.notes)?._pickup_meta || {};
+
   return {
     id: order.id,
     orderNumber: order.order_number || `ODA-${String(order.id).slice(0, 8).toUpperCase()}`,
@@ -1313,6 +2052,8 @@ function projectSafeOrderForPersonnel(order: any, items: any[], buyer: { custome
     pickupPointName: hubName,
     orderDate: order.created_at,
     collectedAt: meta.collectedAt || meta.usedAt || null,
+    collectionType: rawPickupMeta.collection_type === 'authorized_representative' ? 'authorized_representative' : 'original_buyer',
+    actualCollectorName: typeof rawPickupMeta.actual_collector_name === 'string' ? rawPickupMeta.actual_collector_name : null,
     paymentSatisfied: paid,
     isReady: ready,
     isCollected: collected,
@@ -1355,6 +2096,97 @@ router.get('/pickup-points/public', async (_req, res) => {
   }
 });
 
+// Public Token-Scoped Buyer Email Authorization Routes (Never expose buyer email or unmasked ID numbers)
+router.get('/public/third-party-authorization', verifyLimiter, async (req, res) => {
+  try {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return res.status(500).json({ success: false, error: 'Database service unavailable.' });
+
+    const rawToken = String(req.query?.token || '').trim();
+    if (!rawToken || rawToken.length < 20) {
+      return res.status(400).json({ success: false, error: 'Invalid or incomplete authorization link.' });
+    }
+
+    const tokenHash = computeAuthorizationTokenHash(rawToken);
+    const { data: authRow, error } = await supabase
+      .from('third_party_collection_authorizations')
+      .select('id, order_id, order_reference, pickup_point_id, requested_by_attendant_name, representative_full_name, representative_phone, representative_id_type, relationship_to_buyer, authorization_status, requested_at, expires_at, responded_at, consumed_at')
+      .eq('approval_token_hash', tokenHash)
+      .maybeSingle();
+
+    if (error || !authRow) {
+      return res.status(404).json({ success: false, error: 'Authorization request not found or has expired.' });
+    }
+
+    const { data: hub } = await supabase
+      .from('pickup_points')
+      .select('name, address, city')
+      .eq('id', authRow.pickup_point_id)
+      .maybeSingle();
+
+    let status = authRow.authorization_status;
+    if (status === 'pending' && new Date(authRow.expires_at).getTime() <= Date.now()) {
+      status = 'expired';
+    }
+
+    return res.status(200).json({
+      success: true,
+      authorization: {
+        id: authRow.id,
+        orderReference: authRow.order_reference,
+        pickupPointName: hub?.name || 'ODA Market Pickup Point',
+        pickupPointLocation: hub ? [hub.address, hub.city].filter(Boolean).join(', ') : '',
+        representativeFullName: authRow.representative_full_name,
+        representativePhoneMasked: maskPhoneNumber(authRow.representative_phone),
+        representativeIdType: authRow.representative_id_type,
+        relationshipToBuyer: authRow.relationship_to_buyer || null,
+        attendantName: authRow.requested_by_attendant_name,
+        authorizationStatus: status,
+        requestedAt: authRow.requested_at,
+        expiresAt: authRow.expires_at,
+        respondedAt: authRow.responded_at || null,
+        consumedAt: authRow.consumed_at || null
+      }
+    });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, { operation: 'order_load', httpStatus: 500 });
+  }
+});
+
+router.post('/public/third-party-authorization/respond', verifyLimiter, async (req, res) => {
+  try {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return res.status(500).json({ success: false, error: 'Database service unavailable.' });
+
+    const token = String(req.body?.token || '').trim();
+    const decision = String(req.body?.decision || '').trim().toLowerCase() as 'approve' | 'decline';
+
+    const result = await respondThirdPartyAuthorizationService(
+      supabase,
+      { token, decision },
+      {
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers['user-agent'] || undefined
+      }
+    );
+
+    if (!result.success) {
+      return res.status(result.httpStatus).json({
+        success: false,
+        error: result.error,
+        authorization: result.authorization || null
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      authorization: result.authorization
+    });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, { operation: 'order_update', httpStatus: 500 });
+  }
+});
+
 // ============================================================================
 // DELIVERY PERSONNEL AUTHENTICATED ROUTES
 // ============================================================================
@@ -1372,7 +2204,7 @@ async function loadOverviewForHub(supabase: SupabaseClient, hubId: string) {
       .limit(400),
     supabase
       .from('parcel_collection_audits')
-      .select('id, order_id, order_reference, attendant_name, pickup_point_name, receiver_name, masked_phone, verification_method, collected_at')
+      .select('*')
       .eq('pickup_point_id', hubId)
       .order('collected_at', { ascending: false })
       .limit(8)
@@ -1627,7 +2459,7 @@ router.get('/history', async (req, res) => {
     ] = await Promise.all([
       ctx.supabase
         .from('parcel_collection_audits')
-        .select('id, order_id, order_reference, delivery_personnel_id, attendant_name, pickup_point_id, pickup_point_name, verification_method, receiver_name, masked_phone, notes, collected_at')
+        .select('*')
         .eq('pickup_point_id', hubId)
         .order('collected_at', { ascending: false })
         .limit(150),
@@ -1675,7 +2507,86 @@ router.post('/verify', verifyLimiter, async (req, res) => {
       outcome: result.outcome,
       reason: result.reason,
       parcel: result.parcel || null,
-      collectedAt: result.collectedAt || null
+      collectedAt: result.collectedAt || null,
+      activeAuthorization: result.activeAuthorization || null
+    });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, { operation: 'order_load', httpStatus: 500 });
+  }
+});
+
+router.post('/third-party/request-authorization', verifyLimiter, async (req, res) => {
+  try {
+    const ctx = await requireDeliveryPersonnelContext(req, res, { requireAssignedPickupPoint: true });
+    if (!ctx) return;
+
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const requestOrigin = host ? `${proto}://${host}` : undefined;
+
+    const result = await requestThirdPartyAuthorizationService(
+      ctx.supabase,
+      ctx.personnel,
+      {
+        orderId: String(req.body?.orderId || ''),
+        pickupCode: String(req.body?.pickupCode || ''),
+        representativeFullName: String(req.body?.representativeFullName || ''),
+        representativePhone: String(req.body?.representativePhone || ''),
+        representativeIdType: String(req.body?.representativeIdType || ''),
+        representativeIdNumber: typeof req.body?.representativeIdNumber === 'string' ? req.body.representativeIdNumber : undefined,
+        relationshipToBuyer: typeof req.body?.relationshipToBuyer === 'string' ? req.body.relationshipToBuyer : undefined,
+        appBaseUrl: requestOrigin
+      },
+      {
+        ipAddress: req.ip || undefined,
+        userAgent: req.headers['user-agent'] || undefined
+      }
+    );
+
+    if (!result.success) {
+      return res.status(result.httpStatus).json({ success: false, error: result.error });
+    }
+
+    return res.status(result.httpStatus).json({
+      success: true,
+      authorization: result.authorization,
+      message: 'Collection authorization email sent to the original buyer. Waiting for buyer approval.'
+    });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, { operation: 'order_update', httpStatus: 500 });
+  }
+});
+
+router.get('/third-party/authorization-status', async (req, res) => {
+  try {
+    const ctx = await requireDeliveryPersonnelContext(req, res, { requireAssignedPickupPoint: true });
+    if (!ctx) return;
+
+    const orderId = String(req.query?.orderId || '').trim();
+    if (!UUID_REGEX.test(orderId)) {
+      return res.status(400).json({ success: false, error: 'Valid orderId is required.' });
+    }
+
+    const { data, error } = await ctx.supabase
+      .from('third_party_collection_authorizations')
+      .select('id, order_id, order_reference, pickup_point_id, representative_full_name, representative_phone, representative_id_type, representative_id_masked, relationship_to_buyer, authorization_status, requested_at, responded_at, expires_at, consumed_at, requested_by_attendant_name')
+      .eq('order_id', orderId)
+      .eq('pickup_point_id', ctx.personnel.pickup_point_id!)
+      .neq('authorization_status', 'cancelled')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      if (isMissingRelationOrColumnError(error)) {
+        return res.status(200).json({ success: true, authorization: null });
+      }
+      throw error;
+    }
+
+    return res.status(200).json({
+      success: true,
+      authorization: projectAuthorizationForAttendant(data)
     });
   } catch (err: any) {
     return sendSafeApiError(res, err, { operation: 'order_load', httpStatus: 500 });
@@ -1687,7 +2598,14 @@ router.post('/collect', verifyLimiter, async (req, res) => {
     const ctx = await requireDeliveryPersonnelContext(req, res, { requireAssignedPickupPoint: true });
     if (!ctx) return;
 
-    const { orderId, pickupCode, receiverIdentityConfirmed, handoverNotes } = req.body || {};
+    const {
+      orderId,
+      pickupCode,
+      receiverIdentityConfirmed,
+      handoverNotes,
+      collectionType,
+      authorizationId
+    } = req.body || {};
 
     const result = await confirmParcelHandoverService(
       ctx.supabase,
@@ -1696,7 +2614,9 @@ router.post('/collect', verifyLimiter, async (req, res) => {
         orderId: String(orderId || ''),
         pickupCode: String(pickupCode || ''),
         receiverIdentityConfirmed: Boolean(receiverIdentityConfirmed),
-        handoverNotes: typeof handoverNotes === 'string' ? handoverNotes : undefined
+        handoverNotes: typeof handoverNotes === 'string' ? handoverNotes : undefined,
+        collectionType: collectionType === 'authorized_representative' ? 'authorized_representative' : 'original_buyer',
+        authorizationId: typeof authorizationId === 'string' ? authorizationId : undefined
       },
       {
         ipAddress: req.ip || undefined,
@@ -2616,7 +3536,10 @@ router.get('/admin/bootstrap', async (req, res) => {
       { data: hubs, error: hubsErr },
       { data: audits, error: auditsErr },
       { data: attempts, error: attemptsErr },
-      { data: orders, error: ordersErr }
+      { data: orders, error: ordersErr },
+      thirdPartyRecordsRes,
+      thirdPartyAuthsRes,
+      thirdPartyLogsRes
     ] = await Promise.all([
       checkDeliverySchemaStatus(admin.supabase),
       admin.supabase
@@ -2642,7 +3565,22 @@ router.get('/admin/bootstrap', async (req, res) => {
         .select('id, order_number, user_id, status, payment_status, total, pickup_point_id, pickup_collection_status, collected_at, pickup_code_issued_at, notes, created_at')
         .in('payment_status', ['success', 'paid'])
         .order('created_at', { ascending: false })
-        .limit(250)
+        .limit(250),
+      admin.supabase
+        .from('third_party_collection_records')
+        .select('id, order_id, order_reference, authorization_id, pickup_point_id, pickup_point_name, delivery_personnel_id, attendant_name, original_buyer_user_id, original_buyer_name, original_buyer_masked_phone, representative_full_name, representative_phone, representative_id_type, representative_id_masked, relationship_to_buyer, authorization_status, authorized_at, collected_at, notes, retention_expires_at, sensitive_data_redacted_at, created_at, representative_id_ciphertext')
+        .order('collected_at', { ascending: false })
+        .limit(200),
+      admin.supabase
+        .from('third_party_collection_authorizations')
+        .select('id, order_id, order_reference, pickup_point_id, requested_by_attendant_name, representative_full_name, representative_phone, representative_id_type, representative_id_masked, relationship_to_buyer, authorization_status, requested_at, responded_at, expires_at, consumed_at')
+        .order('created_at', { ascending: false })
+        .limit(150),
+      admin.supabase
+        .from('third_party_identity_access_logs')
+        .select('id, actor_role, actor_name, action, record_id, order_id, order_reference, details, created_at')
+        .order('created_at', { ascending: false })
+        .limit(80)
     ]);
 
     const hasMigrationIssue =
@@ -2653,13 +3591,18 @@ router.get('/admin/bootstrap', async (req, res) => {
       isMissingRelationOrColumnError(attemptsErr) ||
       isMissingRelationOrColumnError(ordersErr);
 
+    const thirdPartyMigrated =
+      !isMissingRelationOrColumnError(thirdPartyRecordsRes.error) &&
+      !isMissingRelationOrColumnError(thirdPartyAuthsRes.error);
+
     if (hasMigrationIssue) {
       return res.status(200).json({
         success: true,
         migrationRequired: true,
         schemaStatus: {
           migrated: schemaStatus.migrated,
-          migrationFile: schemaStatus.migrationFile
+          migrationFile: schemaStatus.migrationFile,
+          thirdPartyMigrated
         },
         personnel: [],
         pickupPoints: [],
@@ -2667,11 +3610,15 @@ router.get('/admin/bootstrap', async (req, res) => {
           assignedCount: 0,
           pendingCollectionsCount: 0,
           collectedCount: 0,
-          failedAttemptsCount: 0
+          failedAttemptsCount: 0,
+          thirdPartyCount: 0
         },
         orders: [],
         audits: [],
-        attempts: []
+        attempts: [],
+        thirdPartyRecords: [],
+        thirdPartyAuthorizations: [],
+        thirdPartyAccessLogs: []
       });
     }
 
@@ -2696,15 +3643,289 @@ router.get('/admin/bootstrap', async (req, res) => {
       collectedCount: countMap.get(p.id) || 0
     }));
 
+    const safeThirdPartyRecords = (thirdPartyRecordsRes.data || []).map((r: any) => ({
+      id: r.id,
+      order_id: r.order_id,
+      order_reference: r.order_reference,
+      authorization_id: r.authorization_id,
+      pickup_point_id: r.pickup_point_id,
+      pickup_point_name: r.pickup_point_name,
+      delivery_personnel_id: r.delivery_personnel_id,
+      attendant_name: r.attendant_name,
+      original_buyer_user_id: r.original_buyer_user_id,
+      original_buyer_name: r.original_buyer_name,
+      original_buyer_masked_phone: r.original_buyer_masked_phone,
+      representative_full_name: r.representative_full_name,
+      representative_phone: r.representative_phone,
+      representative_id_type: r.representative_id_type,
+      representative_id_masked: r.representative_id_masked,
+      has_encrypted_id: Boolean(r.representative_id_ciphertext),
+      relationship_to_buyer: r.relationship_to_buyer,
+      authorization_status: r.authorization_status,
+      authorized_at: r.authorized_at,
+      collected_at: r.collected_at,
+      notes: r.notes,
+      retention_expires_at: r.retention_expires_at,
+      sensitive_data_redacted_at: r.sensitive_data_redacted_at
+    }));
+
+    const safeThirdPartyAuths = (thirdPartyAuthsRes.data || []).map((a: any) => {
+      const hub = a.pickup_point_id ? hubMap.get(a.pickup_point_id) : null;
+      return {
+        ...a,
+        pickup_point_name: hub?.name || 'Pickup Hub'
+      };
+    });
+
     return res.status(200).json({
       success: true,
       schemaStatus: {
         migrated: schemaStatus.migrated,
-        migrationFile: schemaStatus.migrationFile
+        migrationFile: schemaStatus.migrationFile,
+        thirdPartyMigrated
       },
       personnel: enrichedPersonnel,
       pickupPoints: hubs || [],
-      ...summary
+      ...summary,
+      stats: {
+        ...summary.stats,
+        thirdPartyCount: safeThirdPartyRecords.length
+      },
+      thirdPartyRecords: safeThirdPartyRecords,
+      thirdPartyAuthorizations: safeThirdPartyAuths,
+      thirdPartyAccessLogs: thirdPartyLogsRes.data || []
+    });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, { operation: 'admin', httpStatus: 500 });
+  }
+});
+
+// Dedicated Admin Third-Party Collection Records search, audited ID reveal, and retention policy endpoints
+router.get('/admin/third-party-collections', async (req, res) => {
+  try {
+    const admin = await requireAdminContext(req, res);
+    if (!admin) return;
+
+    const q = String(req.query?.q || '').trim().toLowerCase();
+
+    const [recordsRes, authsRes, logsRes] = await Promise.all([
+      admin.supabase
+        .from('third_party_collection_records')
+        .select('id, order_id, order_reference, authorization_id, pickup_point_id, pickup_point_name, delivery_personnel_id, attendant_name, original_buyer_user_id, original_buyer_name, original_buyer_masked_phone, representative_full_name, representative_phone, representative_id_type, representative_id_masked, relationship_to_buyer, authorization_status, authorized_at, collected_at, notes, retention_expires_at, sensitive_data_redacted_at, representative_id_ciphertext')
+        .order('collected_at', { ascending: false })
+        .limit(250),
+      admin.supabase
+        .from('third_party_collection_authorizations')
+        .select('id, order_id, order_reference, pickup_point_id, requested_by_attendant_name, representative_full_name, representative_phone, representative_id_type, representative_id_masked, relationship_to_buyer, authorization_status, requested_at, responded_at, expires_at, consumed_at')
+        .order('created_at', { ascending: false })
+        .limit(200),
+      admin.supabase
+        .from('third_party_identity_access_logs')
+        .select('id, actor_role, actor_name, action, record_id, order_id, order_reference, details, created_at')
+        .order('created_at', { ascending: false })
+        .limit(100)
+    ]);
+
+    if (isMissingRelationOrColumnError(recordsRes.error)) {
+      return res.status(200).json({
+        success: true,
+        thirdPartyMigrated: false,
+        records: [],
+        authorizations: [],
+        accessLogs: []
+      });
+    }
+
+    if (recordsRes.error) throw recordsRes.error;
+
+    const allRecords = (recordsRes.data || []).map((r: any) => ({
+      id: r.id,
+      order_id: r.order_id,
+      order_reference: r.order_reference,
+      authorization_id: r.authorization_id,
+      pickup_point_id: r.pickup_point_id,
+      pickup_point_name: r.pickup_point_name,
+      delivery_personnel_id: r.delivery_personnel_id,
+      attendant_name: r.attendant_name,
+      original_buyer_user_id: r.original_buyer_user_id,
+      original_buyer_name: r.original_buyer_name,
+      original_buyer_masked_phone: r.original_buyer_masked_phone,
+      representative_full_name: r.representative_full_name,
+      representative_phone: r.representative_phone,
+      representative_id_type: r.representative_id_type,
+      representative_id_masked: r.representative_id_masked,
+      has_encrypted_id: Boolean(r.representative_id_ciphertext),
+      relationship_to_buyer: r.relationship_to_buyer,
+      authorization_status: r.authorization_status,
+      authorized_at: r.authorized_at,
+      collected_at: r.collected_at,
+      notes: r.notes,
+      retention_expires_at: r.retention_expires_at,
+      sensitive_data_redacted_at: r.sensitive_data_redacted_at
+    }));
+
+    const filteredRecords = q
+      ? allRecords.filter(
+          (r: any) =>
+            String(r.order_reference || '').toLowerCase().includes(q) ||
+            String(r.representative_full_name || '').toLowerCase().includes(q) ||
+            String(r.representative_phone || '').toLowerCase().includes(q) ||
+            String(r.original_buyer_name || '').toLowerCase().includes(q) ||
+            String(r.attendant_name || '').toLowerCase().includes(q)
+        )
+      : allRecords;
+
+    const filteredAuths = q
+      ? (authsRes.data || []).filter(
+          (a: any) =>
+            String(a.order_reference || '').toLowerCase().includes(q) ||
+            String(a.representative_full_name || '').toLowerCase().includes(q) ||
+            String(a.representative_phone || '').toLowerCase().includes(q)
+        )
+      : authsRes.data || [];
+
+    if (q) {
+      await logThirdPartyIdentityAccess(admin.supabase, {
+        actorUserId: admin.adminUser.id,
+        actorRole: admin.adminUser.role,
+        actorName: admin.adminUser.name,
+        action: 'admin_viewed_records',
+        details: { query: q.slice(0, 64), resultCount: filteredRecords.length },
+        ipAddress: req.ip || null
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      thirdPartyMigrated: true,
+      records: filteredRecords,
+      authorizations: filteredAuths,
+      accessLogs: logsRes.data || []
+    });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, { operation: 'admin', httpStatus: 500 });
+  }
+});
+
+router.post('/admin/third-party-collections/:id/reveal-id', async (req, res) => {
+  try {
+    const admin = await requireAdminContext(req, res);
+    if (!admin) return;
+
+    const id = String(req.params.id || '').trim();
+    if (!UUID_REGEX.test(id)) {
+      return res.status(400).json({ success: false, error: 'Invalid record ID.' });
+    }
+
+    const { data: rec, error } = await admin.supabase
+      .from('third_party_collection_records')
+      .select('id, order_id, order_reference, representative_id_type, representative_id_masked, representative_id_ciphertext, sensitive_data_redacted_at')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error || !rec) {
+      return res.status(404).json({ success: false, error: 'Third-party collection record not found.' });
+    }
+
+    if (rec.sensitive_data_redacted_at || !rec.representative_id_ciphertext) {
+      return res.status(200).json({
+        success: true,
+        redacted: true,
+        idType: rec.representative_id_type,
+        idNumber: rec.representative_id_masked || 'Not recorded / Redacted per retention policy'
+      });
+    }
+
+    const decrypted = decryptSensitiveIdentityValue(rec.representative_id_ciphertext);
+    if (!decrypted) {
+      return res.status(500).json({ success: false, error: 'Unable to decrypt identity number.' });
+    }
+
+    await logThirdPartyIdentityAccess(admin.supabase, {
+      actorUserId: admin.adminUser.id,
+      actorRole: admin.adminUser.role,
+      actorName: admin.adminUser.name,
+      action: 'admin_revealed_id',
+      recordId: rec.id,
+      orderId: rec.order_id,
+      orderReference: rec.order_reference,
+      details: { idType: rec.representative_id_type, masked: rec.representative_id_masked },
+      ipAddress: req.ip || null
+    });
+
+    return res.status(200).json({
+      success: true,
+      redacted: false,
+      idType: rec.representative_id_type,
+      idNumber: decrypted
+    });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, { operation: 'admin', httpStatus: 500 });
+  }
+});
+
+router.post('/admin/third-party-collections/enforce-retention', async (req, res) => {
+  try {
+    const admin = await requireAdminContext(req, res);
+    if (!admin) return;
+
+    const nowIso = new Date().toISOString();
+    const { data: expiredRecords } = await admin.supabase
+      .from('third_party_collection_records')
+      .select('id')
+      .lte('retention_expires_at', nowIso)
+      .is('sensitive_data_redacted_at', null)
+      .not('representative_id_ciphertext', 'is', null);
+
+    let redactedCount = 0;
+    if (Array.isArray(expiredRecords) && expiredRecords.length > 0) {
+      const ids = expiredRecords.map((r: any) => r.id);
+      await admin.supabase
+        .from('third_party_collection_records')
+        .update({ representative_id_ciphertext: null, sensitive_data_redacted_at: nowIso })
+        .in('id', ids);
+      redactedCount += ids.length;
+    }
+
+    const { data: expiredAuths } = await admin.supabase
+      .from('third_party_collection_authorizations')
+      .select('id')
+      .lte('retention_purge_after', nowIso)
+      .is('id_redacted_at', null)
+      .not('representative_id_ciphertext', 'is', null);
+
+    if (Array.isArray(expiredAuths) && expiredAuths.length > 0) {
+      const authIds = expiredAuths.map((a: any) => a.id);
+      await admin.supabase
+        .from('third_party_collection_authorizations')
+        .update({ representative_id_ciphertext: null, id_redacted_at: nowIso, updated_at: nowIso })
+        .in('id', authIds);
+      redactedCount += authIds.length;
+    }
+
+    // Expire any stale pending authorization links past expires_at
+    await admin.supabase
+      .from('third_party_collection_authorizations')
+      .update({ authorization_status: 'expired', updated_at: nowIso })
+      .eq('authorization_status', 'pending')
+      .lte('expires_at', nowIso);
+
+    await logThirdPartyIdentityAccess(admin.supabase, {
+      actorUserId: admin.adminUser.id,
+      actorRole: admin.adminUser.role,
+      actorName: admin.adminUser.name,
+      action: 'retention_redacted',
+      details: { redactedCount },
+      ipAddress: req.ip || null
+    });
+
+    return res.status(200).json({
+      success: true,
+      redactedCount,
+      message:
+        redactedCount > 0
+          ? `Redacted encrypted identity numbers on ${redactedCount} expired record(s) under the 90-day retention policy.`
+          : 'Retention check complete: no expired sensitive identity records needed redaction.'
     });
   } catch (err: any) {
     return sendSafeApiError(res, err, { operation: 'admin', httpStatus: 500 });

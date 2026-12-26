@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
+import { useSearchParams } from "react-router-dom";
 import { supabase } from "../../lib/supabase";
 import { notify } from "../../lib/notify";
 import {
@@ -13,10 +14,24 @@ import {
   CheckCircle2,
   Ban,
   ShieldAlert,
+  ShieldCheck,
   Search,
   UserCheck,
+  Eye,
+  EyeOff,
+  Trash2,
   X
 } from "lucide-react";
+
+const ID_TYPE_LABELS: Record<string, string> = {
+  national_id: "National ID",
+  passport: "Passport",
+  driving_license: "Driving License",
+  alien_id: "Alien ID",
+  military_id: "Military ID",
+  student_id: "Student ID",
+  other: "Other ID"
+};
 
 async function getAdminHeaders(): Promise<Record<string, string>> {
   const { data: { session } } = await supabase.auth.getSession();
@@ -48,29 +63,47 @@ function readAdminDeliveryCache(): any | null {
   }
 }
 
-export default function AdminDeliveryPersonnelPage() {
-  const initialCache = readAdminDeliveryCache();
+export type AdminDeliveryTab = "personnel" | "hubs" | "orders" | "audits" | "third_party";
 
-  const [activeTab, setActiveTab] = useState<"personnel" | "hubs" | "orders" | "audits">("personnel");
+export default function AdminDeliveryPersonnelPage({
+  defaultTab = "personnel"
+}: {
+  defaultTab?: AdminDeliveryTab;
+}) {
+  const initialCache = readAdminDeliveryCache();
+  const [searchParams] = useSearchParams();
+  const urlTab = searchParams.get("tab") as AdminDeliveryTab | null;
+
+  const [activeTab, setActiveTab] = useState<AdminDeliveryTab>(urlTab || defaultTab);
   const [loading, setLoading] = useState(!initialCache);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [schemaStatus, setSchemaStatus] = useState<{ migrated: boolean; migrationFile?: string } | null>(
-    initialCache?.schemaStatus || null
-  );
+  const [schemaStatus, setSchemaStatus] = useState<{
+    migrated: boolean;
+    migrationFile?: string;
+    thirdPartyMigrated?: boolean;
+  } | null>(initialCache?.schemaStatus || null);
 
   const [personnel, setPersonnel] = useState<any[]>(initialCache?.personnel || []);
   const [hubs, setHubs] = useState<any[]>(initialCache?.pickupPoints || []);
   const [orders, setOrders] = useState<any[]>(initialCache?.orders || []);
   const [audits, setAudits] = useState<any[]>(initialCache?.audits || []);
   const [attempts, setAttempts] = useState<any[]>(initialCache?.attempts || []);
+  const [thirdPartyRecords, setThirdPartyRecords] = useState<any[]>(initialCache?.thirdPartyRecords || []);
+  const [thirdPartyAuths, setThirdPartyAuths] = useState<any[]>(initialCache?.thirdPartyAuthorizations || []);
+  const [thirdPartyLogs, setThirdPartyLogs] = useState<any[]>(initialCache?.thirdPartyAccessLogs || []);
   const [stats, setStats] = useState(
     initialCache?.stats || {
       assignedCount: 0,
       pendingCollectionsCount: 0,
       collectedCount: 0,
-      failedAttemptsCount: 0
+      failedAttemptsCount: 0,
+      thirdPartyCount: 0
     }
   );
+
+  useEffect(() => {
+    setActiveTab(urlTab || defaultTab);
+  }, [urlTab, defaultTab]);
 
   // Create / assign personnel modal/form state
   const [showNewPersonnel, setShowNewPersonnel] = useState(false);
@@ -106,6 +139,13 @@ export default function AdminDeliveryPersonnelPage() {
   const [queueFilter, setQueueFilter] = useState<"ready_paid" | "paid_awaiting">("ready_paid");
   const [queueSearch, setQueueSearch] = useState("");
 
+  // Third-party collection records UI state
+  const [thirdPartySearch, setThirdPartySearch] = useState("");
+  const [thirdPartySubTab, setThirdPartySubTab] = useState<"records" | "requests" | "logs">("records");
+  const [revealedIdMap, setRevealedIdMap] = useState<Record<string, { idNumber: string; redacted: boolean }>>({});
+  const [revealingRecordId, setRevealingRecordId] = useState<string | null>(null);
+  const [enforcingRetention, setEnforcingRetention] = useState(false);
+
   const abortRef = React.useRef<AbortController | null>(null);
   const lastAutoSyncAtRef = React.useRef<number>(0);
   const lastAdminSnapshotRef = React.useRef<string>(
@@ -117,6 +157,9 @@ export default function AdminDeliveryPersonnelPage() {
           orders: initialCache.orders || [],
           audits: initialCache.audits || [],
           attempts: initialCache.attempts || [],
+          thirdPartyRecords: initialCache.thirdPartyRecords || [],
+          thirdPartyAuthorizations: initialCache.thirdPartyAuthorizations || [],
+          thirdPartyAccessLogs: initialCache.thirdPartyAccessLogs || [],
           stats: initialCache.stats || null
         })
       : ""
@@ -154,6 +197,9 @@ export default function AdminDeliveryPersonnelPage() {
           orders: json.orders || [],
           audits: json.audits || [],
           attempts: json.attempts || [],
+          thirdPartyRecords: json.thirdPartyRecords || [],
+          thirdPartyAuthorizations: json.thirdPartyAuthorizations || [],
+          thirdPartyAccessLogs: json.thirdPartyAccessLogs || [],
           stats: json.stats || null
         };
         const snapshot = JSON.stringify(nextPayload);
@@ -167,6 +213,9 @@ export default function AdminDeliveryPersonnelPage() {
           setOrders(nextPayload.orders);
           setAudits(nextPayload.audits);
           setAttempts(nextPayload.attempts);
+          setThirdPartyRecords(nextPayload.thirdPartyRecords);
+          setThirdPartyAuths(nextPayload.thirdPartyAuthorizations);
+          setThirdPartyLogs(nextPayload.thirdPartyAccessLogs);
           if (json.stats) setStats(json.stats);
 
           try {
@@ -230,6 +279,12 @@ export default function AdminDeliveryPersonnelPage() {
         triggerSilentSync();
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "pickup_points" }, () => {
+        triggerSilentSync();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "third_party_collection_authorizations" }, () => {
+        triggerSilentSync();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "third_party_collection_records" }, () => {
         triggerSilentSync();
       })
       .subscribe();
@@ -439,6 +494,66 @@ export default function AdminDeliveryPersonnelPage() {
     }
   };
 
+  const handleToggleRevealId = async (recordId: string) => {
+    if (revealedIdMap[recordId]) {
+      setRevealedIdMap((prev) => {
+        const next = { ...prev };
+        delete next[recordId];
+        return next;
+      });
+      return;
+    }
+
+    setRevealingRecordId(recordId);
+    try {
+      const headers = await getAdminHeaders();
+      const res = await fetch(`/api/delivery/admin/third-party-collections/${encodeURIComponent(recordId)}/reveal-id`, {
+        method: "POST",
+        headers
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        notify.error(json?.error || "Could not decrypt identification number.");
+        return;
+      }
+      setRevealedIdMap((prev) => ({
+        ...prev,
+        [recordId]: {
+          idNumber: json.idNumber,
+          redacted: Boolean(json.redacted)
+        }
+      }));
+      void loadAllData({ silent: true });
+    } catch {
+      notify.error("Network error revealing identity record.");
+    } finally {
+      setRevealingRecordId(null);
+    }
+  };
+
+  const handleEnforceRetention = async () => {
+    setEnforcingRetention(true);
+    try {
+      const headers = await getAdminHeaders();
+      const res = await fetch("/api/delivery/admin/third-party-collections/enforce-retention", {
+        method: "POST",
+        headers
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        notify.error(json?.error || "Could not enforce retention policy.");
+        return;
+      }
+      notify.success(json.message || "Retention check completed.");
+      setRevealedIdMap({});
+      await loadAllData({ silent: true });
+    } catch {
+      notify.error("Network error enforcing retention policy.");
+    } finally {
+      setEnforcingRetention(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -474,7 +589,7 @@ export default function AdminDeliveryPersonnelPage() {
       )}
 
       {/* Summary Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl p-4">
           <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8B857D]">Assigned Parcels</p>
           <p className="text-2xl font-bold text-[#3A2418] tabular-nums mt-1">{stats.assignedCount}</p>
@@ -488,6 +603,12 @@ export default function AdminDeliveryPersonnelPage() {
           <p className="text-2xl font-bold text-[#166534] tabular-nums mt-1">{stats.collectedCount}</p>
         </div>
         <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl p-4">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#3A2418]">Third-Party Pickups</p>
+          <p className="text-2xl font-bold text-[#3A2418] tabular-nums mt-1">
+            {stats.thirdPartyCount ?? thirdPartyRecords.length}
+          </p>
+        </div>
+        <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl p-4 col-span-2 lg:col-span-1">
           <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#B91C1C]">Failed Checks</p>
           <p className="text-2xl font-bold text-[#991B1B] tabular-nums mt-1">{stats.failedAttemptsCount}</p>
         </div>
@@ -499,6 +620,7 @@ export default function AdminDeliveryPersonnelPage() {
           { id: "personnel", label: "Delivery Personnel", icon: Users },
           { id: "hubs", label: "Pickup Points", icon: MapPin },
           { id: "orders", label: "Parcel Queue", icon: Truck },
+          { id: "third_party", label: "Third-Party Collections", icon: ShieldCheck },
           { id: "audits", label: "Audits & Security", icon: ClipboardList }
         ].map((tab) => {
           const Icon = tab.icon;
@@ -507,7 +629,7 @@ export default function AdminDeliveryPersonnelPage() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id as any)}
+              onClick={() => setActiveTab(tab.id as AdminDeliveryTab)}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
                 active ? "bg-[#C65A28] text-white" : "text-[#5F5A54] hover:text-[#3A2418]"
               }`}
@@ -1021,7 +1143,294 @@ export default function AdminDeliveryPersonnelPage() {
             );
           })()}
 
-          {/* TAB 4: COLLECTION AUDITS & SECURITY ATTEMPTS */}
+          {/* TAB 4: THIRD-PARTY COLLECTION RECORDS */}
+          {activeTab === "third_party" && (() => {
+            const qNorm = thirdPartySearch.trim().toLowerCase();
+            const filteredRecords = qNorm
+              ? thirdPartyRecords.filter(
+                  (r) =>
+                    String(r.order_reference || "").toLowerCase().includes(qNorm) ||
+                    String(r.representative_full_name || "").toLowerCase().includes(qNorm) ||
+                    String(r.representative_phone || "").toLowerCase().includes(qNorm) ||
+                    String(r.original_buyer_name || "").toLowerCase().includes(qNorm) ||
+                    String(r.attendant_name || "").toLowerCase().includes(qNorm)
+                )
+              : thirdPartyRecords;
+
+            const filteredAuths = qNorm
+              ? thirdPartyAuths.filter(
+                  (a) =>
+                    String(a.order_reference || "").toLowerCase().includes(qNorm) ||
+                    String(a.representative_full_name || "").toLowerCase().includes(qNorm) ||
+                    String(a.representative_phone || "").toLowerCase().includes(qNorm)
+                )
+              : thirdPartyAuths;
+
+            return (
+              <div className="space-y-5">
+                {schemaStatus && schemaStatus.thirdPartyMigrated === false && (
+                  <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-xl p-4 flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
+                    <div className="text-sm text-[#92400E]">
+                      <p className="font-bold">Third-Party Collection Migration Required</p>
+                      <p className="mt-0.5">
+                        Apply{" "}
+                        <code className="font-mono bg-white px-1.5 py-0.5 rounded">
+                          supabase/migrations/20261225000002_third_party_collection.sql
+                        </code>{" "}
+                        in your Supabase SQL Editor to enable encrypted third-party collection tables and strict RLS policies.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-1.5 bg-[#FAF5EC] border border-[#E8DCC9] rounded-xl p-1 w-fit">
+                    {[
+                      { id: "records", label: `Completed Collections (${filteredRecords.length})` },
+                      { id: "requests", label: `Buyer Authorizations (${filteredAuths.length})` },
+                      { id: "logs", label: `Access Audit & Retention (${thirdPartyLogs.length})` }
+                    ].map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => setThirdPartySubTab(sub.id as any)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition whitespace-nowrap ${
+                          thirdPartySubTab === sub.id
+                            ? "bg-[#C65A28] text-white"
+                            : "text-[#5F5A54] hover:text-[#3A2418]"
+                        }`}
+                      >
+                        {sub.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="relative sm:w-80">
+                    <Search className="w-4 h-4 text-[#8B857D] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={thirdPartySearch}
+                      onChange={(e) => setThirdPartySearch(e.target.value)}
+                      placeholder="Search order #, representative, or phone..."
+                      className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-[#E8DCC9] bg-[#FFFDF8] text-xs text-[#3A2418] focus:outline-none focus:border-[#C65A28]"
+                    />
+                  </div>
+                </div>
+
+                {/* Sub-tab 1: Completed Third-Party Collection Records */}
+                {thirdPartySubTab === "records" && (
+                  <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl divide-y divide-[#F0E6D8]">
+                    {filteredRecords.length === 0 ? (
+                      <div className="p-10 text-center">
+                        <ShieldCheck className="w-8 h-8 text-[#8B857D] mx-auto mb-2" />
+                        <p className="text-sm font-semibold text-[#3A2418]">
+                          {qNorm ? "No matching third-party collection records" : "No third-party collections recorded yet"}
+                        </p>
+                        <p className="text-xs text-[#5F5A54] mt-1">
+                          When an authorized representative collects a parcel after buyer email approval, both identities are logged here separately.
+                        </p>
+                      </div>
+                    ) : (
+                      filteredRecords.map((rec) => {
+                        const revealed = revealedIdMap[rec.id];
+                        return (
+                          <div key={rec.id} className="p-5 space-y-3">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2 text-sm">
+                                <span className="font-mono font-bold text-[#C65A28]">{rec.order_reference}</span>
+                                <span className="text-[#8B857D]">·</span>
+                                <span className="font-semibold text-[#3A2418]">{rec.pickup_point_name}</span>
+                                <span className="text-[#8B857D]">·</span>
+                                <span className="text-xs font-semibold text-[#166534] capitalize">
+                                  Authorization: {rec.authorization_status}
+                                </span>
+                              </div>
+                              <span className="text-xs font-mono text-[#5F5A54] tabular-nums">
+                                Collected: {formatKenyaTime(rec.collected_at)}
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-[#FAF5EC]/60 border border-[#E8DCC9] rounded-xl p-4">
+                              <div>
+                                <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#8B857D]">
+                                  Original Buyer (Order Owner)
+                                </p>
+                                <p className="text-sm font-bold text-[#3A2418] mt-1">
+                                  {rec.original_buyer_name || "Registered Buyer"}
+                                </p>
+                                <p className="text-xs text-[#5F5A54] font-mono tabular-nums mt-0.5">
+                                  {rec.original_buyer_masked_phone || "—"} · Approved: {formatKenyaTime(rec.authorized_at)}
+                                </p>
+                              </div>
+
+                              <div>
+                                <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#C65A28]">
+                                  Actual Collector (Authorized Representative)
+                                </p>
+                                <p className="text-sm font-bold text-[#3A2418] mt-1">
+                                  {rec.representative_full_name}
+                                  {rec.relationship_to_buyer ? (
+                                    <span className="font-normal text-[#5F5A54] ml-1.5">
+                                      ({rec.relationship_to_buyer})
+                                    </span>
+                                  ) : null}
+                                </p>
+                                <p className="text-xs text-[#5F5A54] font-mono tabular-nums mt-0.5">
+                                  Phone: {rec.representative_phone} · {ID_TYPE_LABELS[rec.representative_id_type] || rec.representative_id_type}
+                                  {rec.representative_id_masked && !revealed
+                                    ? ` · ID: ${rec.representative_id_masked}`
+                                    : ""}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#5F5A54]">
+                              <div className="tabular-nums">
+                                Released by Attendant: <strong className="text-[#3A2418]">{rec.attendant_name}</strong>
+                                {rec.notes ? ` · Note: ${rec.notes}` : ""}
+                                {" · "}
+                                {rec.sensitive_data_redacted_at
+                                  ? `ID redacted on ${formatKenyaTime(rec.sensitive_data_redacted_at)}`
+                                  : `ID retention until ${formatKenyaTime(rec.retention_expires_at)}`}
+                              </div>
+
+                              {rec.has_encrypted_id && !rec.sensitive_data_redacted_at && (
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {revealed && (
+                                    <span className="font-mono font-bold text-[#3A2418] bg-[#FAF5EC] border border-[#E8DCC9] px-2.5 py-1 rounded">
+                                      {revealed.idNumber}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={revealingRecordId === rec.id}
+                                    onClick={() => void handleToggleRevealId(rec.id)}
+                                    className="px-2.5 py-1.5 rounded-lg border border-[#E8DCC9] bg-white hover:bg-[#FAF5EC] text-xs font-semibold text-[#3A2418] inline-flex items-center gap-1.5"
+                                  >
+                                    {revealingRecordId === rec.id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C65A28]" />
+                                    ) : revealed ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5 text-[#C65A28]" />
+                                    )}
+                                    <span>{revealed ? "Hide ID" : "Reveal ID (Audited)"}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+
+                {/* Sub-tab 2: Buyer Email Authorization Requests */}
+                {thirdPartySubTab === "requests" && (
+                  <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl divide-y divide-[#F0E6D8]">
+                    {filteredAuths.length === 0 ? (
+                      <p className="p-8 text-center text-sm text-[#5F5A54]">
+                        No third-party authorization email requests found.
+                      </p>
+                    ) : (
+                      filteredAuths.map((auth) => (
+                        <div key={auth.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                          <div>
+                            <p className="text-sm font-semibold text-[#3A2418]">
+                              <span className="font-mono text-[#C65A28]">{auth.order_reference}</span>
+                              <span className="mx-1.5 text-[#8B857D]">·</span>
+                              <span>{auth.representative_full_name}</span>
+                              <span className="mx-1.5 text-[#8B857D]">·</span>
+                              <span className="font-mono tabular-nums text-[#5F5A54]">{auth.representative_phone}</span>
+                            </p>
+                            <p className="text-[#5F5A54] mt-0.5 tabular-nums">
+                              Hub: {auth.pickup_point_name || "Pickup Point"} · Requested by {auth.requested_by_attendant_name}
+                              {auth.relationship_to_buyer ? ` · Relationship: ${auth.relationship_to_buyer}` : ""}
+                            </p>
+                          </div>
+                          <div className="text-left sm:text-right shrink-0 tabular-nums">
+                            <p className="font-bold uppercase tracking-[0.04em] text-[#3A2418]">
+                              {auth.authorization_status}
+                            </p>
+                            <p className="font-mono text-[#8B857D] mt-0.5">
+                              {auth.responded_at
+                                ? `Responded: ${formatKenyaTime(auth.responded_at)}`
+                                : `Requested: ${formatKenyaTime(auth.requested_at)}`}
+                            </p>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {/* Sub-tab 3: Identity Access Audit Logs & Retention Policy */}
+                {thirdPartySubTab === "logs" && (
+                  <div className="space-y-4">
+                    <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <h3 className="text-sm font-bold text-[#3A2418]">90-Day Identity Retention &amp; Access Policy</h3>
+                        <p className="text-xs text-[#5F5A54] mt-1">
+                          Optional identification numbers are AES-256 encrypted, never exposed to delivery personnel or public order details, and automatically redacted after 90 days while retaining the masked collection audit record.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={enforcingRetention}
+                        onClick={() => void handleEnforceRetention()}
+                        className="px-4 py-2.5 rounded-lg border border-[#E8DCC9] bg-[#FAF5EC] hover:bg-[#F3E9D8] text-xs font-semibold text-[#3A2418] inline-flex items-center gap-2 shrink-0 self-start"
+                      >
+                        {enforcingRetention ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C65A28]" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5 text-[#C65A28]" />
+                        )}
+                        <span>Run Retention Redaction</span>
+                      </button>
+                    </div>
+
+                    <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-[#E8DCC9]">
+                        <h3 className="text-sm font-bold text-[#3A2418]">
+                          Third-Party Identity Access &amp; Change Trail ({thirdPartyLogs.length})
+                        </h3>
+                      </div>
+                      {thirdPartyLogs.length === 0 ? (
+                        <p className="p-6 text-center text-sm text-[#5F5A54]">
+                          No identity access events logged yet.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-[#F0E6D8]">
+                          {thirdPartyLogs.map((log) => (
+                            <div key={log.id} className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                              <div>
+                                <span className="font-semibold text-[#3A2418] capitalize">
+                                  {String(log.action || "").replace(/_/g, " ")}
+                                </span>
+                                {log.order_reference && (
+                                  <span className="font-mono text-[#C65A28] ml-2">{log.order_reference}</span>
+                                )}
+                                <p className="text-[#5F5A54] mt-0.5">
+                                  Actor: {log.actor_name || log.actor_role} ({log.actor_role})
+                                </p>
+                              </div>
+                              <span className="font-mono text-[#8B857D] tabular-nums shrink-0">
+                                {formatKenyaTime(log.created_at)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* TAB 5: COLLECTION AUDITS & SECURITY ATTEMPTS */}
           {activeTab === "audits" && (
             <div className="space-y-6">
               <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl overflow-hidden">
@@ -1037,7 +1446,14 @@ export default function AdminDeliveryPersonnelPage() {
                         <div>
                           <span className="font-mono font-bold text-[#C65A28]">{a.order_reference}</span>
                           <span className="mx-1.5 text-[#8B857D]">·</span>
-                          <span className="font-semibold text-[#3A2418]">{a.receiver_name} ({a.masked_phone})</span>
+                          <span className="font-semibold text-[#3A2418]">
+                            {a.actual_collector_name || a.receiver_name} ({a.actual_collector_phone || a.masked_phone})
+                          </span>
+                          {a.collection_type === "authorized_representative" && (
+                            <span className="text-[#5F5A54] ml-1.5">
+                              · Representative for {a.original_buyer_name || "Original Buyer"}
+                            </span>
+                          )}
                           <p className="text-[#5F5A54] mt-0.5">
                             {a.pickup_point_name} · Verified by {a.attendant_name}
                           </p>

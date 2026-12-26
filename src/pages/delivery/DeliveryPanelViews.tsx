@@ -18,8 +18,25 @@ import {
   Phone,
   Calendar,
   Loader2,
-  History
+  History,
+  MailCheck,
+  Send
 } from "lucide-react";
+
+const REPRESENTATIVE_ID_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "national_id", label: "National ID" },
+  { value: "passport", label: "Passport" },
+  { value: "driving_license", label: "Driving License" },
+  { value: "alien_id", label: "Alien ID" },
+  { value: "military_id", label: "Military ID" },
+  { value: "student_id", label: "Student ID" },
+  { value: "other", label: "Other Government ID" }
+];
+
+function formatIdTypeLabel(idType?: string | null): string {
+  const found = REPRESENTATIVE_ID_TYPE_OPTIONS.find((opt) => opt.value === idType);
+  return found ? found.label : (idType || "ID Document");
+}
 
 async function getAuthHeader(): Promise<Record<string, string>> {
   const { data: { session } } = await supabase.auth.getSession();
@@ -184,10 +201,15 @@ export function DeliveryOverviewView() {
                   <p className="text-sm font-semibold text-[#3A2418]">
                     <span className="font-mono text-[#C65A28]">{act.order_reference}</span>
                     <span className="text-[#8B857D] mx-1.5">·</span>
-                    <span>{act.receiver_name}</span>
+                    <span>{act.actual_collector_name || act.receiver_name}</span>
+                    {act.collection_type === "authorized_representative" && (
+                      <span className="text-xs font-normal text-[#5F5A54] ml-1.5">
+                        (Representative{act.original_buyer_name ? ` for ${act.original_buyer_name}` : ""})
+                      </span>
+                    )}
                   </p>
-                  <p className="text-xs text-[#5F5A54] mt-0.5">
-                    Phone {act.masked_phone} · Verified by {act.attendant_name}
+                  <p className="text-xs text-[#5F5A54] mt-0.5 tabular-nums">
+                    Phone {act.actual_collector_phone || act.masked_phone} · Verified by {act.attendant_name}
                   </p>
                 </div>
                 <div className="text-xs font-mono text-[#5F5A54] tabular-nums shrink-0">
@@ -203,13 +225,31 @@ export function DeliveryOverviewView() {
 }
 
 // ============================================================================
-// 2. VERIFY ORDER / PARCEL + RECEIVER IDENTITY CONFIRMATION
+// 2. VERIFY ORDER / PARCEL + ORIGINAL BUYER OR AUTHORIZED REPRESENTATIVE FLOW
 // ============================================================================
+interface ActiveThirdPartyAuthSummary {
+  id: string;
+  orderId: string;
+  orderReference: string;
+  representativeFullName: string;
+  representativePhoneMasked: string;
+  representativeIdType: string;
+  representativeIdMasked?: string | null;
+  relationshipToBuyer?: string | null;
+  authorizationStatus: "pending" | "approved" | "declined" | "expired" | "consumed" | "cancelled";
+  requestedAt: string;
+  respondedAt?: string | null;
+  expiresAt: string;
+  consumedAt?: string | null;
+  attendantName: string;
+}
+
 interface VerifyResponseState {
   valid: boolean;
   outcome: string;
   reason: string;
   collectedAt?: string | null;
+  activeAuthorization?: ActiveThirdPartyAuthSummary | null;
   parcel?: {
     orderId: string;
     orderNumber: string;
@@ -227,7 +267,7 @@ interface VerifyResponseState {
 }
 
 export function DeliveryVerifyView() {
-  const { notifyLiveUpdate } = useOutletContext<DeliveryOutletContext>();
+  const { personnel, liveVersion, notifyLiveUpdate } = useOutletContext<DeliveryOutletContext>();
   const [searchParams] = useSearchParams();
   const initialOrderRef = searchParams.get("orderRef") || "";
 
@@ -235,13 +275,31 @@ export function DeliveryVerifyView() {
   const [orderReference, setOrderReference] = useState(initialOrderRef);
   const [isVerifying, setIsVerifying] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyResponseState | null>(null);
+
+  // Collection Type & Receiver Verification state
+  const [collectionType, setCollectionType] = useState<"original_buyer" | "authorized_representative">("original_buyer");
   const [identityConfirmed, setIdentityConfirmed] = useState(false);
   const [handoverNotes, setHandoverNotes] = useState("");
   const [isHandingOver, setIsHandingOver] = useState(false);
+
+  // Authorized Representative details
+  const [repFullName, setRepFullName] = useState("");
+  const [repPhone, setRepPhone] = useState("");
+  const [repIdType, setRepIdType] = useState("national_id");
+  const [repIdNumber, setRepIdNumber] = useState("");
+  const [repRelationship, setRepRelationship] = useState("");
+  const [activeAuth, setActiveAuth] = useState<ActiveThirdPartyAuthSummary | null>(null);
+  const [sendingAuthRequest, setSendingAuthRequest] = useState(false);
+  const [checkingAuthStatus, setCheckingAuthStatus] = useState(false);
+  const lastLiveVersionRef = useRef<number>(liveVersion);
+
   const [completedHandover, setCompletedHandover] = useState<{
     orderNumber: string;
     message: string;
     collectedAt: string;
+    collectionType: "original_buyer" | "authorized_representative";
+    collectorName?: string;
+    originalBuyerName?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -249,6 +307,38 @@ export function DeliveryVerifyView() {
       setOrderReference(initialOrderRef);
     }
   }, [initialOrderRef]);
+
+  const refreshAuthorizationStatus = useCallback(async (orderId: string, opts?: { manual?: boolean }) => {
+    if (!orderId) return;
+    if (opts?.manual) setCheckingAuthStatus(true);
+    try {
+      const headers = await getAuthHeader();
+      const res = await fetch(
+        `/api/delivery/third-party/authorization-status?orderId=${encodeURIComponent(orderId)}`,
+        { headers, cache: "no-store" }
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setActiveAuth(json.authorization || null);
+      }
+    } catch {
+      if (opts?.manual) {
+        notify.error("Could not refresh authorization status right now.");
+      }
+    } finally {
+      if (opts?.manual) setCheckingAuthStatus(false);
+    }
+  }, []);
+
+  // Instantly pull updated approval status when Realtime fires a hub update
+  useEffect(() => {
+    if (liveVersion > lastLiveVersionRef.current) {
+      lastLiveVersionRef.current = liveVersion;
+      if (verifyResult?.valid && verifyResult.parcel?.orderId) {
+        void refreshAuthorizationStatus(verifyResult.parcel.orderId);
+      }
+    }
+  }, [liveVersion, verifyResult?.valid, verifyResult?.parcel?.orderId, refreshAuthorizationStatus]);
 
   const handleVerifySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -259,6 +349,8 @@ export function DeliveryVerifyView() {
 
     setIsVerifying(true);
     setVerifyResult(null);
+    setActiveAuth(null);
+    setCollectionType("original_buyer");
     setIdentityConfirmed(false);
     setCompletedHandover(null);
 
@@ -280,6 +372,15 @@ export function DeliveryVerifyView() {
         notify.error(json?.error || "Could not verify parcel code.");
       } else {
         setVerifyResult(json);
+        if (json.activeAuthorization) {
+          setActiveAuth(json.activeAuthorization);
+          if (
+            json.activeAuthorization.authorizationStatus === "pending" ||
+            json.activeAuthorization.authorizationStatus === "approved"
+          ) {
+            setCollectionType("authorized_representative");
+          }
+        }
       }
     } catch {
       notify.error("Network error while verifying pickup code.");
@@ -288,10 +389,69 @@ export function DeliveryVerifyView() {
     }
   };
 
+  const handleRequestBuyerAuthorization = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verifyResult?.valid || !verifyResult.parcel) return;
+
+    if (!repFullName.trim() || repFullName.trim().length < 2) {
+      notify.error("Please enter the representative's full legal name.");
+      return;
+    }
+    if (!repPhone.trim() || repPhone.replace(/\D/g, "").length < 7) {
+      notify.error("Please enter an active phone number for the representative.");
+      return;
+    }
+
+    setSendingAuthRequest(true);
+    try {
+      const headers = await getAuthHeader();
+      const res = await fetch("/api/delivery/third-party/request-authorization", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...headers
+        },
+        body: JSON.stringify({
+          orderId: verifyResult.parcel.orderId,
+          pickupCode: pickupCode.trim(),
+          representativeFullName: repFullName.trim(),
+          representativePhone: repPhone.trim(),
+          representativeIdType: repIdType,
+          representativeIdNumber: repIdNumber.trim() || undefined,
+          relationshipToBuyer: repRelationship.trim() || undefined
+        })
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        notify.error(json?.error || "Could not send authorization request to buyer.");
+        return;
+      }
+      setActiveAuth(json.authorization || null);
+      setIdentityConfirmed(false);
+      notify.success("Authorization email sent to the original buyer. Handover unlocks after buyer approval.");
+    } catch {
+      notify.error("Network error while sending buyer authorization email.");
+    } finally {
+      setSendingAuthRequest(false);
+    }
+  };
+
   const handleConfirmHandover = async () => {
     if (!verifyResult?.valid || !verifyResult.parcel) return;
+
+    if (collectionType === "authorized_representative") {
+      if (!activeAuth || activeAuth.authorizationStatus !== "approved") {
+        notify.error("The original buyer must explicitly approve this representative via email before handover.");
+        return;
+      }
+    }
+
     if (!identityConfirmed) {
-      notify.error("Please confirm receiver identity before releasing the parcel.");
+      notify.error(
+        collectionType === "authorized_representative"
+          ? "Please confirm that you verified the authorized representative's identity before handover."
+          : "Please confirm the original buyer's identity before releasing the parcel."
+      );
       return;
     }
 
@@ -308,14 +468,17 @@ export function DeliveryVerifyView() {
           orderId: verifyResult.parcel.orderId,
           pickupCode: pickupCode.trim(),
           receiverIdentityConfirmed: true,
-          handoverNotes: handoverNotes.trim() || undefined
+          handoverNotes: handoverNotes.trim() || undefined,
+          collectionType,
+          authorizationId:
+            collectionType === "authorized_representative" ? activeAuth?.id : undefined
         })
       });
 
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success) {
         notify.error(json?.message || json?.error || "Handover failed.");
-        if (json?.outcome) {
+        if (json?.outcome && json.outcome !== "Invalid Order Code") {
           setVerifyResult({
             valid: false,
             outcome: json.outcome,
@@ -326,17 +489,30 @@ export function DeliveryVerifyView() {
         return;
       }
 
-      notify.success("Parcel handover completed and code invalidated.");
+      notify.success("Parcel handover completed and pickup code invalidated.");
       setCompletedHandover({
         orderNumber: verifyResult.parcel.orderNumber,
         message: json.message,
-        collectedAt: json.auditRecord?.collected_at || new Date().toISOString()
+        collectedAt: json.auditRecord?.collected_at || new Date().toISOString(),
+        collectionType,
+        collectorName:
+          collectionType === "authorized_representative"
+            ? activeAuth?.representativeFullName
+            : verifyResult.parcel.customerName,
+        originalBuyerName: verifyResult.parcel.customerName
       });
       setVerifyResult(null);
+      setActiveAuth(null);
       setPickupCode("");
       setOrderReference("");
       setHandoverNotes("");
       setIdentityConfirmed(false);
+      setRepFullName("");
+      setRepPhone("");
+      setRepIdType("national_id");
+      setRepIdNumber("");
+      setRepRelationship("");
+      setCollectionType("original_buyer");
       notifyLiveUpdate();
     } catch {
       notify.error("Network error completing handover.");
@@ -349,10 +525,22 @@ export function DeliveryVerifyView() {
     setPickupCode("");
     setOrderReference("");
     setVerifyResult(null);
+    setActiveAuth(null);
+    setCollectionType("original_buyer");
     setIdentityConfirmed(false);
     setHandoverNotes("");
     setCompletedHandover(null);
+    setRepFullName("");
+    setRepPhone("");
+    setRepIdType("national_id");
+    setRepIdNumber("");
+    setRepRelationship("");
   };
+
+  const canReleaseHandover =
+    collectionType === "original_buyer"
+      ? identityConfirmed
+      : activeAuth?.authorizationStatus === "approved" && identityConfirmed;
 
   return (
     <div className="space-y-6 max-w-3xl">
@@ -364,7 +552,7 @@ export function DeliveryVerifyView() {
           Verify Order / Parcel
         </h1>
         <p className="text-sm text-[#5F5A54] mt-1">
-          Ask the buyer to show their ODA Market order confirmation email, enter the Pickup Verification Code below, and verify their identity before handover.
+          Verify the Pickup Verification Code, select whether the original buyer or an authorized representative is collecting, and complete buyer email authorization before releasing any third-party parcel.
         </p>
       </div>
 
@@ -438,14 +626,20 @@ export function DeliveryVerifyView() {
 
       {/* Handover Completed State */}
       {completedHandover && (
-        <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-xl p-6 space-y-3">
+        <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-xl p-6 space-y-2.5">
           <div className="flex items-start gap-3">
             <CheckCircle2 className="w-6 h-6 text-[#16A34A] shrink-0 mt-0.5" />
             <div>
               <h2 className="text-lg font-bold text-[#166534]">Parcel Handed Over Successfully</h2>
               <p className="text-sm text-[#15803D] mt-1">{completedHandover.message}</p>
-              <p className="text-xs font-mono text-[#166534] mt-2">
-                Order: {completedHandover.orderNumber} · Collected: {formatKenyaDate(completedHandover.collectedAt)}
+              <p className="text-xs text-[#166534] mt-2 tabular-nums">
+                <span className="font-mono font-semibold">{completedHandover.orderNumber}</span>
+                {" · "}
+                {completedHandover.collectionType === "authorized_representative"
+                  ? `Collected by Representative: ${completedHandover.collectorName} (Order remains owned by ${completedHandover.originalBuyerName})`
+                  : `Collected by Original Buyer: ${completedHandover.originalBuyerName}`}
+                {" · "}
+                {formatKenyaDate(completedHandover.collectedAt)}
               </p>
             </div>
           </div>
@@ -475,7 +669,7 @@ export function DeliveryVerifyView() {
               <h2 className="text-lg font-bold text-[#3A2418] mt-0.5">{verifyResult.outcome}</h2>
               <p className="text-sm text-[#5F5A54] mt-1">{verifyResult.reason}</p>
               {verifyResult.collectedAt && (
-                <p className="text-xs font-mono text-[#5F5A54] mt-2">
+                <p className="text-xs font-mono text-[#5F5A54] mt-2 tabular-nums">
                   Previous collection timestamp: {formatKenyaDate(verifyResult.collectedAt)}
                 </p>
               )}
@@ -484,9 +678,9 @@ export function DeliveryVerifyView() {
         </div>
       )}
 
-      {/* Valid Verification -> Receiver Identity Check + Handover Step */}
+      {/* Valid Verification -> Collection Type Selection + Receiver Check + Handover Step */}
       {verifyResult?.valid && verifyResult.parcel && (
-        <div className="bg-[#FFFDF8] border border-[#BBF7D0] rounded-xl overflow-hidden">
+        <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl overflow-hidden">
           <div className="bg-[#F0FDF4] border-b border-[#BBF7D0] px-5 py-4 flex items-center gap-3">
             <CheckCircle2 className="w-6 h-6 text-[#16A34A] shrink-0" />
             <div>
@@ -497,21 +691,21 @@ export function DeliveryVerifyView() {
             </div>
           </div>
 
-          <div className="p-5 sm:p-6 space-y-5">
-            {/* Limited Customer & Parcel Identity Card */}
+          <div className="p-5 sm:p-6 space-y-6">
+            {/* Limited Parcel Summary (never exposes buyer email or full contact details) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#FAF5EC]/70 border border-[#E8DCC9] rounded-xl p-4">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#8B857D] flex items-center gap-1">
-                  <UserCheck className="w-3.5 h-3.5 text-[#C65A28]" /> Registered Buyer Name
+                  <UserCheck className="w-3.5 h-3.5 text-[#C65A28]" /> Registered Original Buyer
                 </p>
                 <p className="text-base font-bold text-[#3A2418] mt-1">{verifyResult.parcel.customerName}</p>
               </div>
 
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#8B857D] flex items-center gap-1">
-                  <Phone className="w-3.5 h-3.5 text-[#C65A28]" /> Masked Phone Number
+                  <Phone className="w-3.5 h-3.5 text-[#C65A28]" /> Masked Buyer Phone
                 </p>
-                <p className="text-base font-mono font-bold text-[#3A2418] mt-1">{verifyResult.parcel.maskedPhone}</p>
+                <p className="text-base font-mono font-bold text-[#3A2418] mt-1 tabular-nums">{verifyResult.parcel.maskedPhone}</p>
               </div>
 
               <div>
@@ -566,54 +760,352 @@ export function DeliveryVerifyView() {
               </div>
             </div>
 
-            {/* Mandatory Receiver Identity Check */}
-            <div className="border-t border-[#E8DCC9] pt-4 space-y-4">
-              <label className="flex items-start gap-3 p-3.5 rounded-lg border border-[#E8DCC9] bg-[#FAF5EC]/50 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={identityConfirmed}
-                  onChange={(e) => setIdentityConfirmed(e.target.checked)}
-                  className="mt-0.5 h-5 w-5 rounded border-[#C65A28] text-[#C65A28] focus:ring-[#C65A28]"
-                />
-                <span className="text-sm font-medium text-[#3A2418] leading-snug">
-                  I have visually verified the customer&apos;s order confirmation email and confirmed the receiver&apos;s identity matches{" "}
-                  <strong>{verifyResult.parcel.customerName}</strong> ({verifyResult.parcel.maskedPhone}).
-                </span>
-              </label>
-
+            {/* Step 1: Collection Type Selector */}
+            <div className="border-t border-[#E8DCC9] pt-5 space-y-3">
               <div>
-                <label htmlFor="handover-notes" className="block text-xs font-medium text-[#5F5A54] mb-1">
-                  Handover Notes (Optional)
-                </label>
-                <input
-                  id="handover-notes"
-                  type="text"
-                  value={handoverNotes}
-                  onChange={(e) => setHandoverNotes(e.target.value)}
-                  placeholder="e.g., Collected in person with ID check"
-                  className="w-full min-h-[42px] px-3 rounded-lg border border-[#E8DCC9] bg-white text-sm text-[#3A2418]"
-                />
+                <p className="text-xs font-semibold uppercase tracking-[0.06em] text-[#3A2418]">
+                  Collection Type *
+                </p>
+                <p className="text-xs text-[#5F5A54] mt-0.5">
+                  Identify who is physically collecting the parcel at the desk.
+                </p>
               </div>
 
-              <button
-                type="button"
-                disabled={!identityConfirmed || isHandingOver}
-                onClick={handleConfirmHandover}
-                className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
-              >
-                {isHandingOver ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Recording Collection...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Confirm Parcel Handover</span>
-                  </>
-                )}
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-[#FAF5EC] border border-[#E8DCC9] rounded-xl p-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCollectionType("original_buyer");
+                    setIdentityConfirmed(false);
+                  }}
+                  className={`min-h-[44px] px-4 py-2.5 rounded-lg text-sm font-semibold text-left transition whitespace-nowrap flex items-center justify-center gap-2 ${
+                    collectionType === "original_buyer"
+                      ? "bg-[#C65A28] text-white"
+                      : "text-[#5F5A54] hover:text-[#3A2418]"
+                  }`}
+                >
+                  <UserCheck className="w-4 h-4 shrink-0" />
+                  <span>Original Buyer Collecting</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCollectionType("authorized_representative");
+                    setIdentityConfirmed(false);
+                  }}
+                  className={`min-h-[44px] px-4 py-2.5 rounded-lg text-sm font-semibold text-left transition whitespace-nowrap flex items-center justify-center gap-2 ${
+                    collectionType === "authorized_representative"
+                      ? "bg-[#C65A28] text-white"
+                      : "text-[#5F5A54] hover:text-[#3A2418]"
+                  }`}
+                >
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>Authorized Representative Collecting</span>
+                </button>
+              </div>
             </div>
+
+            {/* Option A: Original Buyer Collecting */}
+            {collectionType === "original_buyer" && (
+              <div className="space-y-4">
+                <label className="flex items-start gap-3 p-3.5 rounded-lg border border-[#E8DCC9] bg-[#FAF5EC]/50 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={identityConfirmed}
+                    onChange={(e) => setIdentityConfirmed(e.target.checked)}
+                    className="mt-0.5 h-5 w-5 rounded border-[#C65A28] text-[#C65A28] focus:ring-[#C65A28]"
+                  />
+                  <span className="text-sm font-medium text-[#3A2418] leading-snug">
+                    I have visually verified the customer&apos;s order confirmation email and confirmed the receiver&apos;s identity matches{" "}
+                    <strong>{verifyResult.parcel.customerName}</strong> ({verifyResult.parcel.maskedPhone}).
+                  </span>
+                </label>
+
+                <div>
+                  <label htmlFor="handover-notes" className="block text-xs font-medium text-[#5F5A54] mb-1">
+                    Handover Notes (Optional)
+                  </label>
+                  <input
+                    id="handover-notes"
+                    type="text"
+                    value={handoverNotes}
+                    onChange={(e) => setHandoverNotes(e.target.value)}
+                    placeholder="e.g., Collected in person with ID check"
+                    className="w-full min-h-[42px] px-3 rounded-lg border border-[#E8DCC9] bg-white text-sm text-[#3A2418]"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!canReleaseHandover || isHandingOver}
+                  onClick={handleConfirmHandover}
+                  className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  {isHandingOver ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Recording Collection...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Confirm Parcel Handover</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* Option B: Authorized Representative Collecting */}
+            {collectionType === "authorized_representative" && (
+              <div className="space-y-5">
+                {/* Active Authorization Status Banner */}
+                {activeAuth && (
+                  <div
+                    className={`rounded-xl border p-4 space-y-3 ${
+                      activeAuth.authorizationStatus === "approved"
+                        ? "bg-[#F0FDF4] border-[#BBF7D0]"
+                        : activeAuth.authorizationStatus === "declined"
+                          ? "bg-[#FEF2F2] border-[#FECACA]"
+                          : "bg-[#FFFBEB] border-[#FDE68A]"
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-start gap-2.5">
+                        {activeAuth.authorizationStatus === "approved" ? (
+                          <CheckCircle2 className="w-5 h-5 text-[#16A34A] shrink-0 mt-0.5" />
+                        ) : activeAuth.authorizationStatus === "declined" ? (
+                          <XCircle className="w-5 h-5 text-[#DC2626] shrink-0 mt-0.5" />
+                        ) : (
+                          <MailCheck className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
+                        )}
+                        <div>
+                          <p className="text-sm font-bold text-[#3A2418]">
+                            {activeAuth.authorizationStatus === "approved"
+                              ? "Buyer Approved Representative Collection"
+                              : activeAuth.authorizationStatus === "declined"
+                                ? "Buyer Declined Representative Collection"
+                                : activeAuth.authorizationStatus === "expired"
+                                  ? "Authorization Link Expired"
+                                  : "Awaiting Original Buyer Email Approval"}
+                          </p>
+                          <p className="text-xs text-[#5F5A54] mt-0.5 tabular-nums">
+                            Collector: <strong>{activeAuth.representativeFullName}</strong> · {activeAuth.representativePhoneMasked}
+                            {" · "}
+                            {formatIdTypeLabel(activeAuth.representativeIdType)}
+                            {activeAuth.representativeIdMasked ? ` (${activeAuth.representativeIdMasked})` : ""}
+                            {activeAuth.relationshipToBuyer ? ` · ${activeAuth.relationshipToBuyer}` : ""}
+                          </p>
+                          <p className="text-xs text-[#5F5A54] mt-1 tabular-nums">
+                            {activeAuth.respondedAt
+                              ? `Buyer responded: ${formatKenyaDate(activeAuth.respondedAt)}`
+                              : `Requested: ${formatKenyaDate(activeAuth.requestedAt)} · Expires: ${formatKenyaDate(activeAuth.expiresAt)}`}
+                          </p>
+                        </div>
+                      </div>
+
+                      {activeAuth.authorizationStatus === "pending" && (
+                        <button
+                          type="button"
+                          disabled={checkingAuthStatus}
+                          onClick={() => void refreshAuthorizationStatus(verifyResult.parcel!.orderId, { manual: true })}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E8DCC9] bg-white text-xs font-semibold text-[#3A2418] hover:bg-[#FAF5EC] inline-flex items-center gap-1.5 shrink-0 self-start"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${checkingAuthStatus ? "animate-spin text-[#C65A28]" : ""}`} />
+                          <span>{checkingAuthStatus ? "Checking..." : "Check Buyer Response"}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {activeAuth.authorizationStatus === "declined" && (
+                      <p className="text-xs font-semibold text-[#991B1B]">
+                        Handover is strictly blocked because the original buyer declined this request. Only the original buyer can collect or approve a new request.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Representative Capture Form (shown when not yet approved, or to initiate / update request) */}
+                {activeAuth?.authorizationStatus !== "approved" && (
+                  <form onSubmit={handleRequestBuyerAuthorization} className="space-y-4 border border-[#E8DCC9] rounded-xl p-4 sm:p-5 bg-[#FAF5EC]/40">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#3A2418]">
+                        Representative Verification &amp; Buyer Email Authorization
+                      </h3>
+                      <p className="text-xs text-[#5F5A54] mt-0.5">
+                        Knowing the pickup code alone is not enough. Capture the representative&apos;s details below and send a confirmation email to the original buyer for explicit approval.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div>
+                        <label htmlFor="rep-full-name" className="block text-xs font-semibold text-[#3A2418] mb-1">
+                          Representative&apos;s Full Legal Name *
+                        </label>
+                        <input
+                          id="rep-full-name"
+                          type="text"
+                          required
+                          value={repFullName}
+                          onChange={(e) => setRepFullName(e.target.value)}
+                          placeholder="e.g., Peter Kamau Njoroge"
+                          className="w-full min-h-[42px] px-3 rounded-lg border border-[#D8CBB8] bg-white text-sm text-[#3A2418]"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="rep-phone" className="block text-xs font-semibold text-[#3A2418] mb-1">
+                          Active Phone Number *
+                        </label>
+                        <input
+                          id="rep-phone"
+                          type="tel"
+                          required
+                          value={repPhone}
+                          onChange={(e) => setRepPhone(e.target.value)}
+                          placeholder="07XX XXX XXX or +254..."
+                          className="w-full min-h-[42px] px-3 rounded-lg border border-[#D8CBB8] bg-white text-sm text-[#3A2418]"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="rep-id-type" className="block text-xs font-semibold text-[#3A2418] mb-1">
+                          Identification Document Type *
+                        </label>
+                        <select
+                          id="rep-id-type"
+                          value={repIdType}
+                          onChange={(e) => setRepIdType(e.target.value)}
+                          className="w-full min-h-[42px] px-3 rounded-lg border border-[#D8CBB8] bg-white text-sm text-[#3A2418]"
+                        >
+                          {REPRESENTATIVE_ID_TYPE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="rep-id-number" className="block text-xs font-semibold text-[#3A2418] mb-1">
+                          Identification Number (Only Where Necessary)
+                        </label>
+                        <input
+                          id="rep-id-number"
+                          type="text"
+                          value={repIdNumber}
+                          onChange={(e) => setRepIdNumber(e.target.value)}
+                          placeholder="Optional — encrypted & never public"
+                          className="w-full min-h-[42px] px-3 rounded-lg border border-[#D8CBB8] bg-white font-mono text-sm text-[#3A2418]"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label htmlFor="rep-relationship" className="block text-xs font-semibold text-[#3A2418] mb-1">
+                          Relationship to Original Buyer (Optional)
+                        </label>
+                        <input
+                          id="rep-relationship"
+                          type="text"
+                          value={repRelationship}
+                          onChange={(e) => setRepRelationship(e.target.value)}
+                          placeholder="e.g., Spouse, Sibling, Colleague, Courier"
+                          className="w-full min-h-[42px] px-3 rounded-lg border border-[#D8CBB8] bg-white text-sm text-[#3A2418]"
+                        />
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-[#5F5A54] border-t border-[#E8DCC9] pt-3 tabular-nums">
+                      Order: <span className="font-mono font-semibold text-[#3A2418]">{verifyResult.parcel.orderNumber}</span>
+                      {" · "}
+                      Attendant: <span className="font-semibold text-[#3A2418]">{personnel?.fullName || "Pickup Attendant"}</span>
+                      {" · "}
+                      Date/Time: <span className="font-semibold text-[#3A2418]">{formatKenyaDate(new Date().toISOString())}</span>
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="submit"
+                        disabled={sendingAuthRequest}
+                        className="min-h-[44px] px-5 py-2.5 rounded-lg bg-[#C65A28] hover:bg-[#B24E20] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-2"
+                      >
+                        {sendingAuthRequest ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Sending Email to Buyer...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send className="w-4 h-4" />
+                            <span>{activeAuth ? "Resend Buyer Email Authorization" : "Send Buyer Email Authorization"}</span>
+                          </>
+                        )}
+                      </button>
+                      <span className="text-xs text-[#5F5A54]">
+                        Buyer&apos;s email remains private and is never shown here.
+                      </span>
+                    </div>
+                  </form>
+                )}
+
+                {/* Final Handover Controls for Approved Representative */}
+                <div className="space-y-4">
+                  <label
+                    className={`flex items-start gap-3 p-3.5 rounded-lg border ${
+                      activeAuth?.authorizationStatus === "approved"
+                        ? "border-[#BBF7D0] bg-[#F0FDF4]/60 cursor-pointer"
+                        : "border-[#E8DCC9] bg-[#FAF5EC]/40 opacity-60 cursor-not-allowed"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={activeAuth?.authorizationStatus !== "approved"}
+                      checked={identityConfirmed}
+                      onChange={(e) => setIdentityConfirmed(e.target.checked)}
+                      className="mt-0.5 h-5 w-5 rounded border-[#C65A28] text-[#C65A28] focus:ring-[#C65A28]"
+                    />
+                    <span className="text-sm font-medium text-[#3A2418] leading-snug">
+                      I have inspected the representative&apos;s {activeAuth ? formatIdTypeLabel(activeAuth.representativeIdType) : "identification document"} and confirmed the person collecting is{" "}
+                      <strong>{activeAuth?.representativeFullName || repFullName || "the buyer-approved representative"}</strong>.
+                    </span>
+                  </label>
+
+                  <div>
+                    <label htmlFor="rep-handover-notes" className="block text-xs font-medium text-[#5F5A54] mb-1">
+                      Handover Notes (Optional)
+                    </label>
+                    <input
+                      id="rep-handover-notes"
+                      type="text"
+                      value={handoverNotes}
+                      onChange={(e) => setHandoverNotes(e.target.value)}
+                      placeholder="e.g., Representative presented matching original ID"
+                      className="w-full min-h-[42px] px-3 rounded-lg border border-[#E8DCC9] bg-white text-sm text-[#3A2418]"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!canReleaseHandover || isHandingOver}
+                    onClick={handleConfirmHandover}
+                    className="w-full sm:w-auto min-h-[48px] px-6 py-3 rounded-lg bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                  >
+                    {isHandingOver ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Recording Representative Collection...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Confirm Representative Handover</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -805,12 +1297,16 @@ export function DeliveryOrdersListView({ mode }: { mode: "pending" | "collected"
                 <p className="text-xs text-[#8B857D] tabular-nums">
                   Order Date: {formatKenyaDate(order.orderDate)}
                   {order.collectedAt ? ` · Collected: ${formatKenyaDate(order.collectedAt)}` : ""}
+                  {order.collectionType === "authorized_representative" && order.actualCollectorName
+                    ? ` · Collected by Representative: ${order.actualCollectorName}`
+                    : ""}
                 </p>
               </div>
 
               <div className="flex items-center gap-3 shrink-0">
                 <span className="text-xs font-semibold text-[#3A2418]">
                   {order.collectionStatus}
+                  {order.collectionType === "authorized_representative" ? " · Third-Party" : ""}
                 </span>
                 {mode === "pending" && (
                   <Link
@@ -961,10 +1457,15 @@ export function DeliveryHistoryView() {
                   <p className="text-sm font-semibold text-[#3A2418]">
                     <span className="font-mono text-[#C65A28]">{c.order_reference}</span>
                     <span className="text-[#8B857D] mx-1.5">·</span>
-                    <span>{c.receiver_name} ({c.masked_phone})</span>
+                    <span>{c.actual_collector_name || c.receiver_name} ({c.actual_collector_phone || c.masked_phone})</span>
+                    {c.collection_type === "authorized_representative" && (
+                      <span className="text-xs font-normal text-[#5F5A54] ml-1.5">
+                        · Representative for {c.original_buyer_name || "Original Buyer"}
+                      </span>
+                    )}
                   </p>
                   <p className="text-xs text-[#5F5A54] mt-0.5">
-                    Method: Email Pickup Code · Attendant: {c.attendant_name}
+                    Method: {c.collection_type === "authorized_representative" ? "Buyer Email Auth + Pickup Code" : "Email Pickup Code"} · Attendant: {c.attendant_name}
                     {c.notes ? ` · Note: ${c.notes}` : ""}
                   </p>
                 </div>

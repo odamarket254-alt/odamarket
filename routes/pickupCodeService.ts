@@ -314,3 +314,86 @@ export async function ensureOrderPickupVerificationCode(
 
   return { pickupCode: created.plainCode, issuedAt: nowIso };
 }
+
+// ============================================================================
+// THIRD-PARTY REPRESENTATIVE IDENTITY & EMAIL AUTHORIZATION CRYPTO HELPERS
+// ============================================================================
+
+function getThirdPartyIdentityKey(): Buffer {
+  const secret =
+    process.env.THIRD_PARTY_ID_SECRET ||
+    process.env.PICKUP_CODE_SECRET ||
+    process.env.LOGIN_OTP_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    'oda-market-third-party-id-fallback-dev-key';
+  return crypto.createHash('sha256').update(`oda_third_party_id:${secret}`).digest();
+}
+
+export function maskIdentificationNumber(rawId?: string | null): string | null {
+  const clean = String(rawId || '').trim().replace(/\s+/g, '');
+  if (!clean) return null;
+  if (clean.length <= 4) {
+    return `${'*'.repeat(Math.max(2, clean.length - 1))}${clean.slice(-1)}`;
+  }
+  return `${'*'.repeat(clean.length - 4)}${clean.slice(-4)}`;
+}
+
+export function encryptSensitiveIdentityValue(rawValue?: string | null): string | null {
+  const clean = String(rawValue || '').trim();
+  if (!clean) return null;
+  const key = getThirdPartyIdentityKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(clean, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptSensitiveIdentityValue(ciphertext?: string | null): string | null {
+  if (!ciphertext || typeof ciphertext !== 'string') return null;
+  try {
+    const parts = ciphertext.split(':');
+    if (parts.length !== 3) return null;
+    const [ivHex, tagHex, encHex] = parts;
+    const key = getThirdPartyIdentityKey();
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(ivHex, 'hex')
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(encHex, 'hex')),
+      decipher.final()
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+export function computeSensitiveIdentityHash(rawValue?: string | null): string | null {
+  const clean = String(rawValue || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!clean) return null;
+  return crypto
+    .createHmac('sha256', `oda_third_party_hash:${getPickupHashSecret()}`)
+    .update(clean)
+    .digest('hex');
+}
+
+export function computeAuthorizationTokenHash(rawToken: string): string {
+  return crypto
+    .createHmac('sha256', `oda_third_party_auth_token:${getPickupHashSecret()}`)
+    .update(String(rawToken || '').trim())
+    .digest('hex');
+}
+
+export function createThirdPartyAuthorizationToken(): {
+  rawToken: string;
+  tokenHash: string;
+} {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = computeAuthorizationTokenHash(rawToken);
+  return { rawToken, tokenHash };
+}
+

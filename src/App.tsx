@@ -134,6 +134,7 @@ const DeliveryVerifyView = lazyWithRetry(() => import("./pages/delivery/Delivery
 const DeliveryOrdersListView = lazyWithRetry(() => import("./pages/delivery/DeliveryPanelViews").then(m => ({ default: m.DeliveryOrdersListView })));
 const DeliveryHistoryView = lazyWithRetry(() => import("./pages/delivery/DeliveryPanelViews").then(m => ({ default: m.DeliveryHistoryView })));
 const DeliveryProfileView = lazyWithRetry(() => import("./pages/delivery/DeliveryPanelViews").then(m => ({ default: m.DeliveryProfileView })));
+const ThirdPartyAuthorizationPage = lazyWithRetry(() => import("./pages/delivery/ThirdPartyAuthorizationPage"));
 
 function LoadingFallback() {
   return (
@@ -384,6 +385,9 @@ export default function App() {
               <Route path="/notifications" element={<NotificationsPage />} />
             </Route>
 
+            {/* Standalone Buyer Email Authorization Route */}
+            <Route path="/authorize-collection" element={<ThirdPartyAuthorizationPage />} />
+
             {/* Role Routing Interceptor */}
             <Route path="/dashboard" element={<RoleRedirect />} />
 
@@ -433,6 +437,7 @@ export default function App() {
                 <Route path="orders" element={<AdminOrdersPage />} />
                 <Route path="orders/:orderId" element={<AdminOrdersPage />} />
                 <Route path="delivery-personnel" element={<AdminDeliveryPersonnelPage />} />
+                <Route path="third-party-collections" element={<AdminDeliveryPersonnelPage defaultTab="third_party" />} />
                 <Route path="discounts" element={<AdminDiscountsPage />} />
                                 <Route path="categories" element={<AdminCategoriesPage />} />
                 <Route path="support" element={<AdminSupportPage />} />

@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import {
   ensureOrderPickupVerificationCode,
   maskPhoneNumber,
-  verifyPickupCodeTimingSafe
+  verifyPickupCodeTimingSafe,
+  decryptSensitiveIdentityValue,
+  maskIdentificationNumber
 } from '../routes/pickupCodeService.js';
 import {
   buildOrderConfirmationEmailHtml,
@@ -14,6 +16,8 @@ import {
   verifyOrderPickupCodeService,
   confirmParcelHandoverService,
   assignOrCreateDeliveryPersonnelService,
+  requestThirdPartyAuthorizationService,
+  respondThirdPartyAuthorizationService,
   broadcastDeliveryHubUpdate,
   type PersonnelContext
 } from '../routes/deliveryRoutes.js';
@@ -28,7 +32,10 @@ type TableName =
   | 'profiles'
   | 'parcel_collection_audits'
   | 'pickup_verification_attempts'
-  | 'notifications';
+  | 'notifications'
+  | 'third_party_collection_authorizations'
+  | 'third_party_collection_records'
+  | 'third_party_identity_access_logs';
 
 function createMockSupabase() {
   const db: Record<TableName, any[]> = {
@@ -39,7 +46,10 @@ function createMockSupabase() {
     profiles: [],
     parcel_collection_audits: [],
     pickup_verification_attempts: [],
-    notifications: []
+    notifications: [],
+    third_party_collection_authorizations: [],
+    third_party_collection_records: [],
+    third_party_identity_access_logs: []
   };
 
   class QueryBuilder {
@@ -108,6 +118,20 @@ function createMockSupabase() {
 
     gte(col: string, val: any) {
       this.filters.push((r) => String(r[col] ?? '') >= String(val ?? ''));
+      return this;
+    }
+
+    lte(col: string, val: any) {
+      this.filters.push((r) => String(r[col] ?? '') <= String(val ?? ''));
+      return this;
+    }
+
+    not(col: string, op: string, val: any) {
+      if (op === 'is' && val === null) {
+        this.filters.push((r) => r[col] !== null && r[col] !== undefined);
+      } else {
+        this.filters.push((r) => r[col] !== val);
+      }
       return this;
     }
 
@@ -732,6 +756,173 @@ async function runTests() {
     });
   });
   pass('Scenario 13: Production serverless /api/index.ts mounts /api/delivery with no-store headers & realtime broadcast dispatch works');
+
+  // Scenario 14: Third-Party Parcel Collection, Buyer Email Authorization, Encryption & Ownership Separation
+  const thirdPartyOrderId = '77777777-ffff-4fff-8fff-777777777777';
+  db.orders.push({
+    id: thirdPartyOrderId,
+    order_number: 'ODA-THIRDPARTY07',
+    user_id: buyerId,
+    status: 'processing',
+    payment_status: 'success',
+    total: 6500,
+    pickup_point_id: hubCbdId,
+    pickup_collection_status: 'ready_for_collection',
+    collected_at: null,
+    pickup_code_used_at: null,
+    pickup_code_invalidated_at: null,
+    notes: JSON.stringify({
+      deliveryMethod: 'pickup',
+      pickupPointId: hubCbdId,
+      sub_status: 'ready_for_pickup',
+      contactDetails: { fullName: 'Grace Muthoni', userPhone: '254712345678', userEmail: 'grace.muthoni@gmail.com' }
+    }),
+    created_at: new Date().toISOString()
+  });
+
+  const tpCodeRes = await ensureOrderPickupVerificationCode(client, db.orders.find((o) => o.id === thirdPartyOrderId));
+  assert.ok(tpCodeRes.pickupCode);
+
+  // 14a: Third-party handover without buyer authorization must fail
+  const blockedWithoutAuth = await confirmParcelHandoverService(client, activeAttendant, {
+    orderId: thirdPartyOrderId,
+    pickupCode: tpCodeRes.pickupCode,
+    receiverIdentityConfirmed: true,
+    collectionType: 'authorized_representative'
+  });
+  assert.equal(blockedWithoutAuth.success, false);
+  assert.equal(blockedWithoutAuth.httpStatus, 403);
+
+  // 14b: Request buyer authorization email & capture encrypted representative identity
+  const sentAuthEmails: any[] = [];
+  const reqAuthRes = await requestThirdPartyAuthorizationService(
+    client,
+    activeAttendant,
+    {
+      orderId: thirdPartyOrderId,
+      pickupCode: tpCodeRes.pickupCode,
+      representativeFullName: 'Peter Kamau Njoroge',
+      representativePhone: '+254722888999',
+      representativeIdType: 'national_id',
+      representativeIdNumber: '31894512',
+      relationshipToBuyer: 'Brother'
+    },
+    { ipAddress: '127.0.0.1' },
+    {
+      sendEmailFn: async (payload) => {
+        sentAuthEmails.push(payload);
+        return { success: true, resendId: 're_test_123', sentAt: new Date().toISOString() };
+      }
+    }
+  );
+  assert.equal(reqAuthRes.success, true);
+  assert.ok(reqAuthRes.authorization);
+  assert.ok(reqAuthRes._testApprovalToken);
+  assert.equal(sentAuthEmails.length, 1);
+  assert.equal(sentAuthEmails[0].buyerEmail, 'grace.muthoni@gmail.com');
+  assert.equal(sentAuthEmails[0].representativeName, 'Peter Kamau Njoroge');
+  assert.equal((reqAuthRes.authorization as any).buyerEmail, undefined, 'Buyer email must never be leaked back to attendant');
+
+  // Verify sensitive ID ciphertext decrypts back cleanly and masked ID hides leading digits
+  const storedAuthRow = db.third_party_collection_authorizations.find((a) => a.id === reqAuthRes.authorization!.id);
+  assert.ok(storedAuthRow.representative_id_ciphertext);
+  assert.equal(storedAuthRow.representative_id_masked, maskIdentificationNumber('31894512'));
+  assert.equal(decryptSensitiveIdentityValue(storedAuthRow.representative_id_ciphertext), '31894512');
+
+  // 14c: Handover while still pending buyer email confirmation must be strictly blocked
+  const blockedWhilePending = await confirmParcelHandoverService(client, activeAttendant, {
+    orderId: thirdPartyOrderId,
+    pickupCode: tpCodeRes.pickupCode,
+    receiverIdentityConfirmed: true,
+    collectionType: 'authorized_representative',
+    authorizationId: reqAuthRes.authorization.id
+  });
+  assert.equal(blockedWhilePending.success, false);
+  assert.equal(blockedWhilePending.httpStatus, 403);
+
+  // 14d: Buyer declines authorization -> handover strictly blocked
+  const declineRes = await respondThirdPartyAuthorizationService(client, {
+    token: reqAuthRes._testApprovalToken!,
+    decision: 'decline'
+  });
+  assert.equal(declineRes.success, true);
+  assert.equal(declineRes.authorization?.authorizationStatus, 'declined');
+
+  const blockedAfterDecline = await confirmParcelHandoverService(client, activeAttendant, {
+    orderId: thirdPartyOrderId,
+    pickupCode: tpCodeRes.pickupCode,
+    receiverIdentityConfirmed: true,
+    collectionType: 'authorized_representative',
+    authorizationId: reqAuthRes.authorization.id
+  });
+  assert.equal(blockedAfterDecline.success, false);
+  assert.equal(blockedAfterDecline.httpStatus, 403);
+
+  // 14e: New request -> Buyer approves -> Atomic third-party handover succeeds & keeps original buyer as order owner
+  const reqAuth2 = await requestThirdPartyAuthorizationService(
+    client,
+    activeAttendant,
+    {
+      orderId: thirdPartyOrderId,
+      pickupCode: tpCodeRes.pickupCode,
+      representativeFullName: 'Peter Kamau Njoroge',
+      representativePhone: '+254722888999',
+      representativeIdType: 'national_id',
+      representativeIdNumber: '31894512',
+      relationshipToBuyer: 'Brother'
+    },
+    { ipAddress: '127.0.0.1' },
+    {
+      sendEmailFn: async (payload) => {
+        sentAuthEmails.push(payload);
+        return { success: true, resendId: 're_test_456', sentAt: new Date().toISOString() };
+      }
+    }
+  );
+  assert.equal(reqAuth2.success, true);
+  const approveRes = await respondThirdPartyAuthorizationService(client, {
+    token: reqAuth2._testApprovalToken!,
+    decision: 'approve'
+  });
+  assert.equal(approveRes.success, true);
+  assert.equal(approveRes.authorization?.authorizationStatus, 'approved');
+
+  const handoverTpRes = await confirmParcelHandoverService(client, activeAttendant, {
+    orderId: thirdPartyOrderId,
+    pickupCode: tpCodeRes.pickupCode,
+    receiverIdentityConfirmed: true,
+    collectionType: 'authorized_representative',
+    authorizationId: reqAuth2.authorization!.id,
+    handoverNotes: 'Verified National ID in person'
+  });
+  assert.equal(handoverTpRes.success, true);
+  assert.equal(handoverTpRes.httpStatus, 200);
+
+  // Verify order owner stays original buyer, while representative is stored as separate collector identity
+  const finalTpOrder = db.orders.find((o) => o.id === thirdPartyOrderId);
+  assert.equal(finalTpOrder.user_id, buyerId, 'Order ownership MUST strictly remain with the original buyer');
+  assert.equal(finalTpOrder.pickup_collection_status, 'collected');
+  assert.equal(db.third_party_collection_records.length, 1);
+  const tpRecord = db.third_party_collection_records[0];
+  assert.equal(tpRecord.original_buyer_user_id, buyerId);
+  assert.equal(tpRecord.original_buyer_name, 'Grace Muthoni');
+  assert.equal(tpRecord.representative_full_name, 'Peter Kamau Njoroge');
+  assert.equal(tpRecord.attendant_name, 'Samuel Kariuki');
+  assert.equal(decryptSensitiveIdentityValue(tpRecord.representative_id_ciphertext), '31894512');
+  assert.ok(db.third_party_identity_access_logs.some((l) => l.action === 'handover_recorded'));
+
+  // Duplicate handover with consumed authorization or code must fail atomically
+  const dupTpHandover = await confirmParcelHandoverService(client, activeAttendant, {
+    orderId: thirdPartyOrderId,
+    pickupCode: tpCodeRes.pickupCode,
+    receiverIdentityConfirmed: true,
+    collectionType: 'authorized_representative',
+    authorizationId: reqAuth2.authorization!.id
+  });
+  assert.equal(dupTpHandover.success, false);
+  assert.equal(dupTpHandover.httpStatus, 409);
+
+  pass('Scenario 14: Third-party representative verification, buyer email approval/decline enforcement, AES-256 ID encryption, and original buyer ownership preservation');
 
   console.log(`\nALL ${passed} PARCEL PICKUP & DELIVERY PANEL TESTS PASSED!`);
 }

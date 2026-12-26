@@ -11,7 +11,8 @@ import {
   Settings,
   ClipboardList,
   Headset,
-  Truck
+  Truck,
+  ShieldCheck
 } from "lucide-react";
 
 export interface NavItem {
@@ -136,6 +137,13 @@ export const ADMIN_NAVIGATION: NavItem[] = [
     id: "delivery_personnel",
     path: "/admin/dashboard/delivery-personnel",
     icon: Truck,
+    roles: ["super_admin", "manager", "admin"]
+  },
+  {
+    label: "Third-Party Collections",
+    id: "third_party_collections",
+    path: "/admin/dashboard/third-party-collections",
+    icon: ShieldCheck,
     roles: ["super_admin", "manager", "admin"]
   },
   {

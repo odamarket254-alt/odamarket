@@ -6463,4 +6463,246 @@ export async function sendPasswordChangedEmail(params: {
   }
 }
 
+/**
+ * 13. THIRD-PARTY PARCEL COLLECTION AUTHORIZATION EMAIL
+ * Sent to the original buyer's registered email when an authorized representative
+ * requests to collect a parcel on their behalf at an ODA Market pickup location.
+ */
+export async function sendThirdPartyCollectionAuthorizationEmail(params: {
+  buyerEmail: string;
+  buyerName: string;
+  orderNumber: string;
+  pickupPointName: string;
+  representativeName: string;
+  representativePhoneMasked: string;
+  representativeIdType: string;
+  relationshipToBuyer?: string | null;
+  attendantName: string;
+  authorizationToken: string;
+  expiresAtIso: string;
+  authorizationId: string;
+  appBaseUrl?: string;
+}): Promise<SendOrderEmailResult> {
+  if (!isValidCustomerEmail(params.buyerEmail)) {
+    return { success: false, error: 'Original buyer does not have a valid registered email address.' };
+  }
+
+  const resend = getResendClient();
+  if (!resend) {
+    return { success: false, error: 'Email service (RESEND_API_KEY) is not configured on the server.' };
+  }
+
+  const normEmail = params.buyerEmail.trim().toLowerCase();
+  const baseAppUrl = (
+    params.appBaseUrl ||
+    process.env.PUBLIC_SITE_URL ||
+    process.env.APP_URL ||
+    process.env.VITE_APP_URL ||
+    'https://odamarket.co.ke'
+  ).replace(/\/$/, '');
+
+  const encodedToken = encodeURIComponent(params.authorizationToken);
+  const approveUrl = `${baseAppUrl}/authorize-collection?token=${encodedToken}&intent=approve`;
+  const declineUrl = `${baseAppUrl}/authorize-collection?token=${encodedToken}&intent=decline`;
+
+  const idTypeLabels: Record<string, string> = {
+    national_id: 'National ID',
+    passport: 'Passport',
+    driving_license: 'Driving License',
+    alien_id: 'Alien ID',
+    military_id: 'Military ID',
+    student_id: 'Student / Institutional ID',
+    other: 'Government / Official ID'
+  };
+  const idTypeLabel = idTypeLabels[params.representativeIdType] || 'Official Identification';
+  const safeBuyerName = escapeHtml(params.buyerName || 'Valued Customer');
+  const safeOrderNumber = escapeHtml(params.orderNumber);
+  const safeHubName = escapeHtml(params.pickupPointName || 'ODA Market Pickup Point');
+  const safeRepName = escapeHtml(params.representativeName);
+  const safeRepPhone = escapeHtml(params.representativePhoneMasked);
+  const safeIdType = escapeHtml(idTypeLabel);
+  const safeRelationship = params.relationshipToBuyer ? escapeHtml(params.relationshipToBuyer) : '';
+  const safeAttendant = escapeHtml(params.attendantName || 'ODA Market Pickup Attendant');
+  const formattedExpiry = new Date(params.expiresAtIso).toLocaleString('en-KE', {
+    timeZone: 'Africa/Nairobi',
+    dateStyle: 'medium',
+    timeStyle: 'short'
+  });
+  const safeExpiry = escapeHtml(formattedExpiry);
+  const safeApproveUrl = escapeHtml(approveUrl);
+  const safeDeclineUrl = escapeHtml(declineUrl);
+
+  const subject = `Authorize Parcel Pickup for Order ${params.orderNumber} – ODA Market`;
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #FAF5EC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
+  <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #FAF5EC; padding: 36px 14px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 560px; background-color: #FFFFFF; border-radius: 16px; overflow: hidden; border: 1px solid #E8DCC9; box-shadow: 0 10px 28px rgba(58, 36, 24, 0.08);">
+          <tr>
+            <td style="height: 6px; background: linear-gradient(90deg, #D96A27 0%, #F49C64 100%); background-color: #D96A27;"></td>
+          </tr>
+          <tr>
+            <td align="center" style="padding: 28px 28px 14px 28px; text-align: center;">
+              <h1 style="margin: 0; color: #D96A27; font-size: 26px; font-weight: 800; letter-spacing: -0.5px;">ODA MARKET</h1>
+              <p style="margin: 6px 0 0 0; color: #8B857D; font-size: 11px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase;">Third-Party Collection Authorization</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 10px 32px 32px 32px;">
+              <p style="margin: 0 0 12px 0; color: #3A2418; font-size: 15px; font-weight: 600;">Hello ${safeBuyerName},</p>
+              <p style="margin: 0 0 18px 0; color: #4B5563; font-size: 14px; line-height: 1.6;">
+                Someone is currently at <strong>${safeHubName}</strong> requesting to collect your parcel for Order <strong style="color: #C65A28;">${safeOrderNumber}</strong> on your behalf.
+              </p>
+
+              <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #FAF5EC; border: 1px solid #E8DCC9; border-radius: 12px; margin-bottom: 20px;">
+                <tr>
+                  <td style="padding: 16px 18px;">
+                    <p style="margin: 0 0 8px 0; color: #8B857D; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px;">Representative Details</p>
+                    <p style="margin: 0 0 6px 0; color: #3A2418; font-size: 14px;"><strong>Representative Name:</strong> ${safeRepName}</p>
+                    <p style="margin: 0 0 6px 0; color: #3A2418; font-size: 14px;"><strong>Phone Number:</strong> ${safeRepPhone}</p>
+                    <p style="margin: 0 0 6px 0; color: #3A2418; font-size: 14px;"><strong>ID Presented:</strong> ${safeIdType}</p>
+                    ${safeRelationship ? `<p style="margin: 0 0 6px 0; color: #3A2418; font-size: 14px;"><strong>Relationship:</strong> ${safeRelationship}</p>` : ''}
+                    <p style="margin: 0 0 6px 0; color: #3A2418; font-size: 14px;"><strong>Order Reference:</strong> ${safeOrderNumber}</p>
+                    <p style="margin: 0; color: #5F5A54; font-size: 13px;">Verified at counter by ${safeAttendant}</p>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin: 0 0 18px 0; color: #3A2418; font-size: 14px; line-height: 1.5; font-weight: 600;">
+                Did you authorize <strong>${safeRepName}</strong> to collect this parcel?
+              </p>
+
+              <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom: 18px;">
+                <tr>
+                  <td align="center" style="padding-bottom: 10px;">
+                    <a href="${safeApproveUrl}" style="display: inline-block; width: 100%; max-width: 340px; padding: 14px 20px; background-color: #16A34A; color: #FFFFFF; font-size: 14px; font-weight: 700; text-decoration: none; border-radius: 10px; text-align: center;">
+                      Review &amp; Approve Collection
+                    </a>
+                  </td>
+                </tr>
+                <tr>
+                  <td align="center">
+                    <a href="${safeDeclineUrl}" style="display: inline-block; width: 100%; max-width: 340px; padding: 12px 20px; background-color: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; font-size: 13px; font-weight: 700; text-decoration: none; border-radius: 10px; text-align: center;">
+                      Decline Request (I Did Not Authorize This)
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin: 0 0 10px 0; color: #6B7280; font-size: 12px; line-height: 1.5;">
+                For your security, our pickup attendant cannot release your parcel until you explicitly approve this request. Your email address and personal account details remain private and are never shared with the representative.
+              </p>
+              <p style="margin: 0; color: #8B857D; font-size: 12px;">
+                This authorization link expires on <strong>${safeExpiry}</strong>.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background-color: #FAF5EC; padding: 18px 28px; text-align: center; border-top: 1px solid #E8DCC9;">
+              <p style="margin: 0; color: #8B857D; font-size: 12px;">&copy; 2026 ODA Market &bull; Nairobi, Kenya &bull; <a href="mailto:info@odamarket.co.ke" style="color: #D96A27; text-decoration: none; font-weight: 600;">info@odamarket.co.ke</a></p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = [
+    `Hello ${params.buyerName || 'Valued Customer'},`,
+    '',
+    `Someone is at ${params.pickupPointName} requesting to collect your ODA Market parcel for Order ${params.orderNumber} on your behalf.`,
+    '',
+    `Representative Name: ${params.representativeName}`,
+    `Phone Number: ${params.representativePhoneMasked}`,
+    `ID Presented: ${idTypeLabel}`,
+    params.relationshipToBuyer ? `Relationship: ${params.relationshipToBuyer}` : '',
+    `Attendant: ${params.attendantName}`,
+    '',
+    `To review and APPROVE collection: ${approveUrl}`,
+    `To DECLINE if you did not authorize this: ${declineUrl}`,
+    '',
+    `Our pickup attendant cannot release the parcel until you approve this request. Link expires ${formattedExpiry}.`,
+    '',
+    'Team ODA Market'
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const fromSender = resolveValidFromEmail(
+    process.env.RESEND_FROM_EMAIL,
+    'ODA Market <orders@odamarket.co.ke>'
+  );
+
+  try {
+    let activeClient = getResendClient() || resend;
+    let activeKey = getActiveResendApiKey();
+    const idempotencyKey = `oda-third-party-auth-${params.authorizationId}`;
+    const payload = {
+      from: isValidFromEmailFormat(fromSender) ? fromSender : 'ODA Market <orders@odamarket.co.ke>',
+      to: [normEmail],
+      replyTo: 'info@odamarket.co.ke',
+      subject,
+      html,
+      text
+    };
+
+    let sendRes = await activeClient.emails.send(payload, { idempotencyKey });
+
+    while (sendRes.error && isUnverifiedDomainOrRestrictedKeyError(sendRes.error)) {
+      const switched = markResendApiKeyRejected(activeKey, sendRes.error.message);
+      if (!switched) break;
+      const nextClient = getResendClient();
+      if (!nextClient) break;
+      activeClient = nextClient;
+      activeKey = getActiveResendApiKey();
+      sendRes = await activeClient.emails.send(payload, { idempotencyKey: `${idempotencyKey}-fo` });
+    }
+
+    let rateLimitRetries = 0;
+    while (
+      sendRes.error &&
+      rateLimitRetries < 4 &&
+      (String((sendRes.error as any).name || '').toLowerCase().includes('rate_limit') ||
+        String(sendRes.error.message || '').toLowerCase().includes('too many requests') ||
+        String(sendRes.error.message || '').toLowerCase().includes('rate limit'))
+    ) {
+      rateLimitRetries += 1;
+      await new Promise((r) => setTimeout(r, 550 * rateLimitRetries));
+      sendRes = await activeClient.emails.send(payload, { idempotencyKey: `${idempotencyKey}-rl-${rateLimitRetries}` });
+    }
+
+    if (sendRes.error) {
+      return {
+        success: false,
+        recipient: normEmail,
+        error: sendRes.error.message || 'Failed to send buyer authorization email.'
+      };
+    }
+
+    return {
+      success: true,
+      resendId: sendRes.data?.id,
+      recipient: normEmail,
+      sentAt: new Date().toISOString()
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      recipient: normEmail,
+      error: err?.message || 'Unexpected email delivery error.'
+    };
+  }
+}
+
+
 

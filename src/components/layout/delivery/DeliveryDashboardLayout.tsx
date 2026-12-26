@@ -296,6 +296,18 @@ export default function DeliveryDashboardLayout() {
             triggerLiveSync({ bumpChildren: true });
           }
         )
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "third_party_collection_authorizations",
+            filter: `pickup_point_id=eq.${pickupPointId}`
+          },
+          () => {
+            triggerLiveSync({ bumpChildren: true });
+          }
+        )
         .subscribe();
       activeChannels.push(hubDbChannel);
     }

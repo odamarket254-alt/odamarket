@@ -318,11 +318,29 @@ export default function LoginPage() {
                 : resData.profile.role;
           setProfile({ ...resData.profile, role: normalizedRole });
         } else {
-          const { data: profileData } = await supabase
+          const { data: directProfile, error: directProfileErr } = await supabase
             .from("profiles")
             .select("*")
             .eq("id", verifiedUser.id)
             .maybeSingle();
+
+          let profileData: any = !directProfileErr ? directProfile : null;
+          if (!profileData && directProfileErr && sessionData?.session?.access_token) {
+            try {
+              const fbRes = await fetch("/api/auth/me-profile", {
+                headers: { Authorization: `Bearer ${sessionData.session.access_token}` },
+              });
+              if (fbRes.ok) {
+                const fbJson = await fbRes.json().catch(() => null);
+                if (fbJson?.success && fbJson?.profile) {
+                  profileData = fbJson.profile;
+                }
+              }
+            } catch {
+              // Ignore and fall back to metadata below
+            }
+          }
+
           const isDeliveryMeta =
             verifiedUser?.app_metadata?.role === "delivery_personnel" ||
             verifiedUser?.user_metadata?.role === "delivery_personnel";

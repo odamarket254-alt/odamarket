@@ -117,10 +117,10 @@ export const CategoryGridSection = ({ section, categories: initialCategories, pr
   }
 
   return (
-    <section className="max-w-[1400px] mx-auto w-full px-4 lg:px-8 py-8 md:py-12">
-      <div className="flex items-center justify-between mb-8">
+    <section className="max-w-[1400px] mx-auto w-full px-4 lg:px-8 py-5 md:py-7">
+      <div className="flex items-center justify-between mb-4 md:mb-5">
         <div>
-          <h2 className="text-[24px] md:text-[28px] font-bold text-gray-900 tracking-tight font-['Inter']">
+          <h2 className="text-[22px] md:text-[26px] font-bold text-gray-900 tracking-tight font-['Inter']">
             {language === 'sw' ? 'Kategoria Kuu' : (section.title || "Top Categories")}
           </h2>
           {section.subtitle && <p className="text-gray-500 mt-1 hidden md:block text-[15px] font-['Inter']">{section.subtitle}</p>}

@@ -27,6 +27,7 @@ import {
 } from "../src/lib/errorMapper.js";
 import { logServerError, sendSafeApiError } from "./apiErrorHandler.js";
 import { broadcastDeliveryHubUpdate } from "./deliveryRoutes.js";
+import { resolveCartPricingWithPromotions } from "./promotionsService.js";
 
 const router = Router();
 
@@ -493,7 +494,7 @@ export async function initiatePayHeroForOrder(params: {
  */
 router.post("/", async (req, res) => {
   try {
-    const { items, shippingDetails, contactDetails, paymentMethod, deliveryMethod, pickupPointId, existingOrderId } = req.body;
+    const { items, shippingDetails, contactDetails, paymentMethod, deliveryMethod, pickupPointId, existingOrderId, couponCode } = req.body;
 
     const authHeader = req.headers.authorization;
     if (!authHeader) {
@@ -522,56 +523,36 @@ router.post("/", async (req, res) => {
       return res.status(400).json({ success: false, errorCode: "EMPTY_CART", error: "Your cart is empty. Please add items before placing an order." });
     }
 
-    let totalAmount = 0;
-    const orderItems = [];
+    const validDeliveryMethod =
+      deliveryMethod === "express" || deliveryMethod === "pickup" ? deliveryMethod : "standard";
 
-    // 1. Verify stock and calculate total strictly from DB product prices
-    for (const item of items) {
-      const { data: product, error: productError } = await supabase
-        .from("products")
-        .select("id, name, price, sale_price, wholesale_price, is_wholesale, wholesale_min_qty, stock, image_url")
-        .eq("id", item.product_id)
-        .single();
+    // 1. Authoritatively resolve product stock, active flash sales, delivery settings, coupon validation & commission
+    const pricing = await resolveCartPricingWithPromotions(supabase, {
+      items,
+      deliveryMethod: validDeliveryMethod,
+      couponCode: couponCode ? String(couponCode).trim() : null,
+      userId: user.id
+    });
 
-      if (productError || !product) {
-        logServerError("warn", productError || new Error(`Product ${item.product_id} not found`), {
-          operation: "order_create",
-          userId: user.id,
-          httpStatus: 400
-        });
-        return res.status(400).json({ success: false, errorCode: "PRODUCT_UNAVAILABLE", error: "One of the selected products is no longer available." });
-      }
-
-      if (product.stock < item.quantity) {
-        return res.status(400).json({
-          success: false,
-          errorCode: "INSUFFICIENT_STOCK",
-          error: `Only ${Math.max(0, product.stock)} unit(s) of ${product.name || "this item"} remain in stock.`
-        });
-      }
-
-      let price = Number(product.sale_price || product.price || 0);
-      if (product.is_wholesale && item.quantity >= (product.wholesale_min_qty || 1)) {
-        price = Number(product.wholesale_price || price);
-      }
-
-      totalAmount += price * item.quantity;
-      orderItems.push({
-        product_id: product.id,
-        product_name: product.name || "Unknown Product",
-        product_image: product.image_url || "",
-        quantity: item.quantity,
-        unit_price: price,
-        subtotal: price * item.quantity,
-        total_price: price * item.quantity
+    if (!pricing.ok) {
+      return res.status(400).json({
+        success: false,
+        errorCode: pricing.errorCode || "CHECKOUT_VALIDATION_ERROR",
+        error: pricing.error || "Unable to validate items for checkout."
       });
     }
 
-    // 2. Derive delivery fee, optional pickup point, and total
-    const validDeliveryMethod =
-      deliveryMethod === "express" || deliveryMethod === "pickup" ? deliveryMethod : "standard";
-    const deliveryFee = validDeliveryMethod === "express" ? 250 : 0;
-    const finalTotal = totalAmount + deliveryFee;
+    const {
+      orderItems,
+      subtotal: totalAmount,
+      deliveryFee,
+      discountAmount,
+      finalTotal,
+      appliedCoupon,
+      commissionRate,
+      commissionAmount,
+      appliedFlashSaleIds
+    } = pricing;
 
     let validatedPickupPointId: string | null = null;
     if (
@@ -593,6 +574,27 @@ router.post("/", async (req, res) => {
         // Ignore if pickup_points table is not yet migrated
       }
     }
+
+    const promoNotesFields = {
+      ...(appliedCoupon
+        ? {
+            couponId: appliedCoupon.id,
+            couponCode: appliedCoupon.code,
+            discountAmount
+          }
+        : {}),
+      commissionRate,
+      commissionAmount,
+      ...(appliedFlashSaleIds.length > 0 ? { appliedFlashSaleIds } : {})
+    };
+
+    const promoOrderColumns = {
+      discount_amount: discountAmount,
+      coupon_code: appliedCoupon?.code || null,
+      coupon_id: appliedCoupon?.id || null,
+      commission_amount: commissionAmount,
+      commission_rate: commissionRate
+    };
 
     // 3. Reuse existing unpaid order for this user if present to prevent duplicate orders
     if (existingOrderId) {
@@ -641,6 +643,7 @@ router.post("/", async (req, res) => {
           deliveryMethod: validDeliveryMethod,
           ...(validatedPickupPointId ? { pickupPointId: validatedPickupPointId } : {}),
           deliveryFee,
+          ...promoNotesFields,
           orderNumber: existingOrder.order_number,
           payment_reference: paymentReference,
           payment_references: pastRefs
@@ -652,6 +655,7 @@ router.post("/", async (req, res) => {
             subtotal: totalAmount,
             delivery_fee: deliveryFee,
             total: finalTotal,
+            ...promoOrderColumns,
             payment_provider: "payhero",
             payment_reference: paymentReference,
             payment_status: existingOrder.payment_status === "processing" ? "processing" : "pending",
@@ -661,7 +665,7 @@ router.post("/", async (req, res) => {
           })
           .eq("id", existingOrder.id);
 
-        if (reuseErr && isMissingPaymentTableError(reuseErr)) {
+        if (reuseErr && (isMissingPaymentTableError(reuseErr) || reuseErr.code === "42703" || reuseErr.code === "PGRST204")) {
           await supabase
             .from("orders")
             .update({
@@ -677,7 +681,22 @@ router.post("/", async (req, res) => {
         }
 
         await supabase.from("order_items").delete().eq("order_id", existingOrder.id);
-        await supabase.from("order_items").insert(orderItems.map((item) => ({ ...item, order_id: existingOrder.id })));
+        const { error: reuseItemsErr } = await supabase
+          .from("order_items")
+          .insert(orderItems.map((item) => ({ ...item, order_id: existingOrder.id })));
+
+        if (reuseItemsErr && (reuseItemsErr.code === "PGRST204" || reuseItemsErr.code === "42703")) {
+          await supabase.from("order_items").insert(
+            orderItems.map((item) => ({
+              product_id: item.product_id,
+              product_name: item.product_name,
+              quantity: item.quantity,
+              unit_price: item.unit_price,
+              total_price: item.total_price,
+              order_id: existingOrder.id
+            }))
+          );
+        }
 
         logPaymentEvent("info", "EXISTING_PENDING_ORDER_REUSED", {
           orderId: existingOrder.id,
@@ -703,6 +722,10 @@ router.post("/", async (req, res) => {
           orderId: existingOrder.id,
           orderNumber: existingOrder.order_number,
           paymentReference,
+          subtotal: totalAmount,
+          deliveryFee,
+          discountAmount,
+          couponCode: appliedCoupon?.code || null,
           amount: finalTotal,
           isRetry: true
         });
@@ -723,6 +746,7 @@ router.post("/", async (req, res) => {
       deliveryMethod: validDeliveryMethod,
       ...(validatedPickupPointId ? { pickupPointId: validatedPickupPointId } : {}),
       deliveryFee,
+      ...promoNotesFields,
       orderNumber,
       payment_reference: paymentReference,
       payment_references: [paymentReference]
@@ -741,13 +765,14 @@ router.post("/", async (req, res) => {
         ...(validatedPickupPointId ? { pickup_point_id: validatedPickupPointId } : {}),
         subtotal: totalAmount,
         delivery_fee: deliveryFee,
+        ...promoOrderColumns,
         total: finalTotal,
         notes: initialNotes
       })
       .select()
       .single();
 
-    if (orderError && isMissingPaymentTableError(orderError)) {
+    if (orderError && (isMissingPaymentTableError(orderError) || orderError.code === "42703" || orderError.code === "PGRST204")) {
       const fallbackInsert = await supabase
         .from("orders")
         .insert({
@@ -782,7 +807,7 @@ router.post("/", async (req, res) => {
       .from("order_items")
       .insert(orderItems.map((item) => ({ ...item, order_id: orderData.id })));
 
-    if (itemsError && itemsError.code === "PGRST204") {
+    if (itemsError && (itemsError.code === "PGRST204" || itemsError.code === "42703")) {
       const fallbackItems = orderItems.map((item) => ({
         product_id: item.product_id,
         product_name: item.product_name,
@@ -807,6 +832,8 @@ router.post("/", async (req, res) => {
       orderId: orderData.id,
       userId: user.id,
       total: finalTotal,
+      discountAmount,
+      couponCode: appliedCoupon?.code || undefined,
       paymentReference
     });
 
@@ -823,6 +850,10 @@ router.post("/", async (req, res) => {
       orderId: orderData.id,
       orderNumber: orderData.order_number,
       paymentReference,
+      subtotal: totalAmount,
+      deliveryFee,
+      discountAmount,
+      couponCode: appliedCoupon?.code || null,
       amount: finalTotal
     });
   } catch (error: any) {

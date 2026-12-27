@@ -6,6 +6,8 @@ import { ChevronDown, Menu, X, Store } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import { ADMIN_NAVIGATION } from './navigation';
 import { supabase } from '../../../lib/supabase';
+import { useAdminPermissions } from '../../../hooks/useAdminPermissions';
+import { useStoreSettings } from '../../../hooks/useStoreSettings';
 
 interface AdminSidebarProps {
   isOpen: boolean;
@@ -25,6 +27,8 @@ export default function AdminSidebar({
   const location = useLocation();
   const [expandedMenus, setExpandedMenus] = useState<string[]>([]);
   const [openTicketsCount, setOpenTicketsCount] = useState(0);
+  const { can, initialized: permsInitialized } = useAdminPermissions();
+  const { config: storeConfig } = useStoreSettings();
 
   useEffect(() => {
     // Fetch initial ticket count
@@ -82,7 +86,31 @@ export default function AdminSidebar({
     }
   };
 
-  const navItems = ADMIN_NAVIGATION.filter(item => item.roles.includes(userRole) || userRole === 'admin' || userRole === 'super_admin');
+  const navModuleMap: Record<string, string> = {
+    Dashboard: 'dashboard',
+    'Customer Support': 'support',
+    'Homepage CMS': 'marketing',
+    Products: 'products',
+    Inventory: 'inventory',
+    Orders: 'orders',
+    Customers: 'customers',
+    Marketing: 'marketing',
+    Finance: 'finance',
+    Staff: 'staff',
+    'Delivery Personnel': 'delivery',
+    'Third-Party Collections': 'delivery',
+    Settings: 'settings',
+    'Audit Logs': 'audit',
+  };
+
+  const navItems = ADMIN_NAVIGATION.filter((item) => {
+    if (userRole === 'admin' || userRole === 'super_admin') return true;
+    const mod = navModuleMap[item.label];
+    if (permsInitialized && mod) {
+      return can(mod, 'view');
+    }
+    return item.roles.includes(userRole);
+  });
 
   return (
     <>
@@ -105,7 +133,15 @@ export default function AdminSidebar({
         {/* Logo Area */}
         <div className="h-16 flex items-center justify-between px-4 border-b border-[#E8DCC9] shrink-0">
           <NavLink to="/admin/dashboard" className="flex items-center gap-3 overflow-hidden" onClick={() => setIsOpen(false)}>
-            <Logo className="w-[130px]" />
+            {storeConfig.branding.logo_url ? (
+              <img
+                src={storeConfig.branding.logo_url}
+                alt={storeConfig.general.marketplace_name || 'ODA Market'}
+                className="h-9 max-w-[140px] object-contain"
+              />
+            ) : (
+              <Logo className="w-[130px]" />
+            )}
           </NavLink>
           
           <button 

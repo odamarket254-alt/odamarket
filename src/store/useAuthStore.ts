@@ -3,7 +3,7 @@ import { User } from "@supabase/supabase-js";
 
 interface Profile {
   id: string;
-  role: "customer" | "buyer" | "seller" | "admin" | "super_admin" | "moderator" | "support_agent" | "content_manager" | "delivery_personnel";
+  role: "customer" | "buyer" | "seller" | "admin" | "super_admin" | "manager" | "cashier" | "warehouse_staff" | "moderator" | "support_agent" | "content_manager" | "delivery_personnel";
   first_name?: string | null;
   last_name?: string | null;
   full_name?: string | null;

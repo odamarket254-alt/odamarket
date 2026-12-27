@@ -3,11 +3,12 @@ import { supabase } from '../../../lib/supabase';
 import { HomepageSection, SectionProduct } from '../../../types/homepage';
 import { ProductCard } from '../../products/ProductCard';
 import { Link } from 'react-router-dom';
-import { Flame, ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
-import { useRef } from 'react';
+import { Flame, ArrowRight, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import { useTranslation } from '../../../context/LanguageContext';
 import { logClientDeveloperError } from '../../../lib/errorHandling';
+import { useFlashSaleStore, useLiveCountdown } from '../../../hooks/useFlashSales';
+import { useHorizontalScroll } from '../../../hooks/useHorizontalScroll';
 
 interface ProductGridSectionProps {
   section: HomepageSection;
@@ -19,7 +20,23 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
   const { t, language } = useTranslation();
   const [products, setProducts] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(!allProducts);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const {
+    scrollRef,
+    canScrollLeft,
+    canScrollRight,
+    isDragging,
+    scrollLeft,
+    scrollRight,
+    containerHandlers,
+  } = useHorizontalScroll(products.length);
+  const flashSaleItems = useFlashSaleStore((state) => state.items);
+  const activeFlashSales = useFlashSaleStore((state) => state.sales);
+  const primaryFlashSaleEndsAt = activeFlashSales?.[0]?.ends_at || flashSaleItems?.[0]?.ends_at || null;
+  const flashCountdown = useLiveCountdown(
+    section.type === 'flash_deals' || section.type === 'flash_sales' || section.type === 'sale'
+      ? primaryFlashSaleEndsAt
+      : null
+  );
 
   const getSectionTitle = () => {
     const rawTitle = section.title || section.name || '';
@@ -36,18 +53,6 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
     if (lower.includes('choice') || section.type === 'odamarket_choice') return 'Chaguo la ODA Market';
     if (lower.includes('best seller') || section.type === 'best_sellers') return 'Zinazouzwa Zaidi';
     return rawTitle;
-  };
-
-  const scrollLeft = () => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollBy({ left: -300, behavior: 'smooth' });
-    }
-  };
-
-  const scrollRight = () => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollBy({ left: 300, behavior: 'smooth' });
-    }
   };
 
   useEffect(() => {
@@ -90,9 +95,25 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
             break;
           case 'flash_sales':
           case 'flash_deals':
-          case 'sale':
-            filtered = filtered.filter(p => p.is_flash_sale);
+          case 'sale': {
+            const activeFlashItems = flashSaleItems.filter((fi) => fi.remaining_promo_stock > 0);
+            const flashProductIds = new Set(activeFlashItems.map((fi) => fi.product_id));
+            if (flashProductIds.size > 0) {
+              const directDeals = filtered.filter((p) => flashProductIds.has(p.id));
+              const seenIds = new Set(directDeals.map((p) => p.id));
+              for (const fi of activeFlashItems) {
+                if (fi.product && !seenIds.has(fi.product_id)) {
+                  directDeals.push(fi.product);
+                  seenIds.add(fi.product_id);
+                }
+              }
+              const fallbackDeals = filtered.filter((p) => !seenIds.has(p.id) && p.is_flash_sale);
+              filtered = [...directDeals, ...fallbackDeals];
+            } else {
+              filtered = filtered.filter(p => p.is_flash_sale);
+            }
             break;
+          }
           case 'best_deals':
           case 'deal_of_the_day':
             filtered = filtered.filter(p => p.is_best_deal);
@@ -218,6 +239,26 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
             return aOrder - bOrder;
           });
           setProducts(sorted);
+        } else if (
+          (section.type === 'flash_deals' || section.type === 'flash_sales' || section.type === 'sale') &&
+          flashSaleItems.length > 0
+        ) {
+          const activeFlash = flashSaleItems.filter((fi) => fi.remaining_promo_stock > 0 && fi.product);
+          const merged: any[] = [];
+          const seen = new Set<string>();
+          for (const fi of activeFlash) {
+            if (!seen.has(fi.product_id)) {
+              merged.push(fi.product);
+              seen.add(fi.product_id);
+            }
+          }
+          for (const row of data) {
+            if (!seen.has(row.id)) {
+              merged.push(row);
+              seen.add(row.id);
+            }
+          }
+          setProducts(merged.slice(0, maxProducts));
         } else {
           setProducts(data);
         }
@@ -233,11 +274,13 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
     };
 
     fetchProducts();
-  }, [section, sectionProducts, allProducts]);
+  }, [section, sectionProducts, allProducts, flashSaleItems]);
 
   if (isLoading) return null;
 
   const isCarousel = true;
+  const isFlashSection =
+    section.type === 'flash_deals' || section.type === 'flash_sales' || section.type === 'sale';
 
   if (products.length === 0) {
     return (
@@ -250,18 +293,26 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
       >
         <div className="flex items-end justify-between mb-4 md:mb-6">
           <div className="flex items-center gap-3">
-            {section.type === 'flash_deals' && (
+            {isFlashSection && (
               <div className="p-2 bg-[#B94A48]/10 text-[#B94A48] rounded-lg">
                 <Flame className="w-6 h-6" />
               </div>
             )}
             <div>
-              <h2 className={cn(
-                "text-2xl md:text-3xl font-bold",
-                section.settings?.background_color ? "text-white" : "text-[#3A2418]"
-              )}>
-                {section.title || section.name}
-              </h2>
+              <div className="flex flex-wrap items-center gap-3">
+                <h2 className={cn(
+                  "text-2xl md:text-3xl font-bold",
+                  section.settings?.background_color ? "text-white" : "text-[#3A2418]"
+                )}>
+                  {section.title || section.name}
+                </h2>
+                {flashCountdown && flashCountdown !== 'Ended' && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#C65A28] text-white text-xs font-bold tabular-nums shadow-sm">
+                    <Clock className="w-3.5 h-3.5" />
+                    Ends in {flashCountdown}
+                  </span>
+                )}
+              </div>
               {section.subtitle && (
                 <p className={cn(
                   "mt-1 text-sm",
@@ -275,7 +326,7 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
         </div>
         <div className="w-full flex items-center justify-center p-12 bg-[#E8DCC9]/50 rounded-2xl border border-[#E8DCC9] border-dashed">
           <p className="text-[#5F5A54]">
-            {section.type === 'flash_deals' ? 'No active flash deals.' : 
+            {isFlashSection ? 'No active flash deals.' : 
              section.type === 'featured_products' ? 'No featured products available.' : 
              'No products available.'}
           </p>
@@ -287,25 +338,33 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
   return (
     <section 
       className={cn(
-        "max-w-[1280px] mx-auto w-full px-4 sm:px-6 md:px-12 pt-4 pb-6 md:pb-10",
-        section.settings?.background_color && `bg-${section.settings.background_color}` // Normally would use exact hex or tailwind class mapping
+        "max-w-[1280px] mx-auto w-full px-4 sm:px-6 md:px-12 py-4 md:py-5",
+        section.settings?.background_color && `bg-${section.settings.background_color}`
       )}
       style={section.settings?.background_color ? { backgroundColor: section.settings.background_color } : {}}
     >
-      <div className="flex items-end justify-between mb-4 md:mb-6">
+      <div className="flex items-end justify-between mb-3 md:mb-4">
         <div className="flex items-center gap-3">
-          {section.type === 'flash_deals' && (
+          {isFlashSection && (
             <div className="p-2 bg-[#B94A48]/10 text-[#B94A48] rounded-lg">
               <Flame className="w-6 h-6" />
             </div>
           )}
           <div>
-            <h2 className={cn(
-              "text-2xl md:text-3xl font-bold",
-              section.settings?.background_color ? "text-white" : "text-[#3A2418]"
-            )}>
-              {getSectionTitle()}
-            </h2>
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className={cn(
+                "text-xl md:text-2xl font-bold",
+                section.settings?.background_color ? "text-white" : "text-[#3A2418]"
+              )}>
+                {getSectionTitle()}
+              </h2>
+              {flashCountdown && flashCountdown !== 'Ended' && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#C65A28] text-white text-xs font-bold tabular-nums shadow-sm">
+                  <Clock className="w-3.5 h-3.5" />
+                  Ends in {flashCountdown}
+                </span>
+              )}
+            </div>
             {section.subtitle && (
               <p className={cn(
                 "mt-1 text-sm",
@@ -331,18 +390,41 @@ export const ProductGridSection = ({ section, sectionProducts, allProducts }: Pr
       </div>
 
       <div className="relative group">
-        
-        
-        
+        {canScrollLeft && (
+          <button
+            type="button"
+            onClick={scrollLeft}
+            aria-label="Scroll products left"
+            className="hidden md:flex absolute -left-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-white border border-[#E5E7EB] shadow-md items-center justify-center text-[#3A2418] hover:text-[#C65A28] hover:border-[#C65A28] transition-all"
+          >
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+        )}
+
+        {canScrollRight && (
+          <button
+            type="button"
+            onClick={scrollRight}
+            aria-label="Scroll products right"
+            className="hidden md:flex absolute -right-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-white border border-[#E5E7EB] shadow-md items-center justify-center text-[#3A2418] hover:text-[#C65A28] hover:border-[#C65A28] transition-all"
+          >
+            <ChevronRight className="w-5 h-5" />
+          </button>
+        )}
 
         <div 
-          className="flex overflow-x-auto pb-4 -mx-4 px-4 md:mx-0 md:px-0 gap-3 md:gap-4 lg:gap-5 scrollbar-hide [&::-webkit-scrollbar]:hidden snap-x snap-mandatory"
+          ref={scrollRef}
+          {...containerHandlers}
+          className={cn(
+            "flex items-stretch overflow-x-auto pb-2 -mx-4 px-4 md:mx-0 md:px-0 gap-3 md:gap-4 scrollbar-hide [&::-webkit-scrollbar]:hidden snap-x snap-mandatory md:snap-none select-none",
+            isDragging ? "cursor-grabbing" : "cursor-grab"
+          )}
           style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
         >
           {products.map((product) => (
             <div 
               key={product.id} 
-              className="snap-start shrink-0 w-[calc(45vw-12px)] sm:w-[calc(33.333vw-16px)] md:w-[calc(25vw-16px)] lg:w-[calc(20vw-16px)] xl:w-[220px]"
+              className="snap-start shrink-0 w-[165px] sm:w-[185px] md:w-[195px] lg:w-[205px]"
             >
               <ProductCard product={product} />
             </div>

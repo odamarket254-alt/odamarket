@@ -15,6 +15,7 @@ import webhookRoutes from "./routes/webhookRoutes.js";
 import debugRoutes from "./api/debugRoutes.js";
 import deliveryRoutes from "./routes/deliveryRoutes.js";
 import notificationRoutes, { startAdminOrderRealtimeWatcher } from "./routes/notificationRoutes.js";
+import adminRoutes from "./routes/adminRoutes.js";
 import rateLimit from "express-rate-limit";
 import { apiErrorMiddleware, sendSafeApiError } from "./routes/apiErrorHandler.js";
 import { CUSTOMER_MESSAGES } from "./src/lib/errorMapper.js";
@@ -113,6 +114,9 @@ async function startServer() {
 
   // Parcel Pickup & Delivery Personnel Routes
   app.use("/api/delivery", deliveryRoutes);
+
+  // Admin Panel, Settings, Staff RBAC, Audit Logs, Finance, Marketing & Flash Sales Routes
+  app.use("/api/admin", adminRoutes);
 
   // AI Routes
   app.use("/api/ai", aiRoutes);

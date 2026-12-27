@@ -12,6 +12,7 @@ import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { notify } from '../../lib/notify';
+import { adminApi } from '../../lib/adminApi';
 import { notifyAppError, logClientDeveloperError, validateUploadFile } from '../../lib/errorHandling';
 import { cn } from '../../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -31,7 +32,7 @@ import {
 const productSchema = z.object({
   name: z.string().min(2, 'Name is required'),
   description: z.string().optional(),
-  short_description: z.string().optional(),
+  information: z.string().optional(),
   regular_price: z.coerce.number().min(0, 'Price must be positive'),
   sale_price: z.coerce.number().min(0).optional().nullable(),
   cost_price: z.coerce.number().min(0).optional().nullable(),
@@ -67,7 +68,7 @@ type ProductFormData = z.infer<typeof productSchema>;
 
 const STEPS = [
   { id: 'basic', label: 'Basic Information', icon: Box, fields: ['name', 'category_id', 'brand_id', 'supplier_id', 'sku', 'barcode'] },
-  { id: 'details', label: 'Wholesale Product Details', icon: FileText, fields: ['short_description', 'description'] },
+  { id: 'details', label: 'Wholesale Product Details', icon: FileText, fields: ['description', 'information'] },
   { id: 'media', label: 'Media', icon: ImageIcon, fields: [] },
   { id: 'pricing', label: 'Pricing', icon: CreditCard, fields: ['regular_price', 'sale_price', 'cost_price', 'tax_class', 'is_wholesale', 'wholesale_price', 'wholesale_min_qty', 'wholesale_unit'] },
   { id: 'inventory', label: 'Inventory', icon: Package, fields: ['stock', 'min_stock', 'max_stock', 'warehouse_location', 'unit', 'weight'] },
@@ -156,11 +157,15 @@ export default function AdminWholesaleProductFormPage() {
         setValue('status', currentStatus);
         setValue('is_wholesale', !!data.is_wholesale);
         
-        // Fetch images
-        const { data: imgData } = await supabase.from('product_images').select('*').limit(100).eq('product_id', id).order('sort_order').limit(100);
+        // Fetch images & admin-only product information
+        const [{ data: imgData }, infoRes] = await Promise.all([
+          supabase.from('product_images').select('*').limit(100).eq('product_id', id).order('sort_order').limit(100),
+          adminApi.publicGet(`/public/products/${id}/information`).catch(() => ({ information: '' })),
+        ]);
         if (imgData) {
           setImages(imgData.map(img => img.url || img.image_url));
         }
+        setValue('information', typeof infoRes?.information === 'string' ? infoRes.information : '');
       }
     } catch (error: any) {
       notifyAppError(error, { operation: 'product_load' });
@@ -276,6 +281,10 @@ name: data.name,
           const { error: imgError } = await supabase.from('product_images').insert(imageRecords);
           if (imgError) logClientDeveloperError(imgError, { operation: 'general' });
         }
+
+        await adminApi.patch(`/products/${productId}/information`, {
+          information: data.information || ''
+        });
       }
 
       notify.success(isEditing ? 'Wholesale Product updated successfully' : 'Wholesale Product created successfully');
@@ -494,29 +503,34 @@ name: data.name,
 
             </div>
 
-            {/* Product Details */}
+            {/* Product Details (Admin-Only Description & Information) */}
             <div className={cn("bg-[#FFFDF8] p-5 sm:p-6 rounded-xl border border-[#E8DCC9] shadow-sm space-y-5 sm:space-y-6", activeStep !== 'details' && "hidden")}>
-              <h2 className="text-lg font-bold text-[#3A2418] flex items-center gap-2">
-                <FileText className="w-5 h-5 text-[#C65A28]" /> Product Details
-              </h2>
+              <div>
+                <h2 className="text-lg font-bold text-[#3A2418] flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-[#C65A28]" /> Product Details
+                </h2>
+                <p className="text-xs text-[#5F5A54] mt-1">
+                  Only admins can add or edit the Description and Information sections displayed on the product page.
+                </p>
+              </div>
               
               <div className="space-y-4 sm:space-y-5">
                 <div>
-                  <Label htmlFor="short_description" className="text-[#5F5A54] block mb-1.5">Short Description</Label>
-                  <Textarea 
-                    id="short_description" 
-                    {...register('short_description')} 
-                    placeholder="Brief summary of the product (shown in grids)"
-                    rows={2}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="description" className="text-[#5F5A54] block mb-1.5">Full Description</Label>
+                  <Label htmlFor="description" className="text-[#5F5A54] block mb-1.5">Description</Label>
                   <Textarea 
                     id="description" 
                     {...register('description')} 
-                    placeholder="Comprehensive product description"
-                    rows={6}
+                    placeholder="Enter the product description shown to shoppers"
+                    rows={5}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="information" className="text-[#5F5A54] block mb-1.5">Information</Label>
+                  <Textarea 
+                    id="information" 
+                    {...register('information')} 
+                    placeholder="Enter product information (pack details, specs, storage, usage)"
+                    rows={5}
                   />
                 </div>
               </div>

@@ -1,8 +1,13 @@
 import { Link } from "react-router-dom";
-import { Plus, Heart } from "lucide-react";
+import { Plus, Heart, Clock } from "lucide-react";
 import { useCartStore } from "../../store/useCartStore";
 import { useWishlistStore } from "../../store/useWishlistStore";
 import { useAuthStore } from "../../store/useAuthStore";
+import {
+  useFlashSaleStore,
+  useLiveFlashEndsIn,
+  formatFlashEndStamp,
+} from "../../hooks/useFlashSales";
 import { notify } from "../../lib/notify";
 import { cn } from "../../lib/utils";
 import { OptimizedImage } from "../ui/OptimizedImage";
@@ -14,6 +19,29 @@ export const ProductCard = ({ product, index, viewMode = "grid" }: { product: an
   const { toggleWishlist, isInWishlist } = useWishlistStore();
   const { t } = useTranslation();
   const isWished = isInWishlist(product.id);
+  const flashDeal = useFlashSaleStore((state) => state.itemsByProductId[product.id]);
+
+  const hasFlashDeal = Boolean(flashDeal && flashDeal.remaining_promo_stock > 0);
+  const isProductFlagFlash = Boolean(product.is_flash_sale);
+  const showFlashCard = hasFlashDeal || isProductFlagFlash;
+  const baseOriginalPrice = Number(product.regular_price || product.price || 0);
+  const regularPrice = hasFlashDeal
+    ? Number(flashDeal!.flash_price)
+    : Number(product.sale_price || product.regular_price || product.price || 0);
+  const strikePrice = hasFlashDeal
+    ? Number(flashDeal!.original_price || baseOriginalPrice)
+    : product.sale_price && Number(product.sale_price) < baseOriginalPrice
+      ? baseOriginalPrice
+      : 0;
+
+  const flashEndsInLabel = useLiveFlashEndsIn(hasFlashDeal ? flashDeal?.ends_at : null);
+  const flashEndStamp = hasFlashDeal ? formatFlashEndStamp(flashDeal?.ends_at) : "";
+  const discountPercent =
+    hasFlashDeal && flashDeal!.discount_percent && Number(flashDeal!.discount_percent) > 0
+      ? Math.round(Number(flashDeal!.discount_percent))
+      : strikePrice > regularPrice
+        ? Math.max(1, Math.round(((strikePrice - regularPrice) / strikePrice) * 100))
+        : 0;
 
   const handleAdd = (e: any) => {
     e.preventDefault();
@@ -21,8 +49,8 @@ export const ProductCard = ({ product, index, viewMode = "grid" }: { product: an
     addItem({
       id: product.id,
       name: product.name,
-      price: product.regular_price || product.price || 0,
-      image_url: product.image_url || "https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&q=80",
+      price: String(regularPrice),
+      image_url: product.image_url || "",
       seller_id: product.seller_id,
     }, product.wholesale_min_qty || 1);
     notify.success(t('product.added', "Added to cart"));
@@ -38,104 +66,74 @@ export const ProductCard = ({ product, index, viewMode = "grid" }: { product: an
     toggleWishlist(user.id, product.id);
   };
 
-  const regularPrice = Number(product.regular_price || product.price || 0);
-  const [whole, fraction] = regularPrice.toFixed(2).split('.');
-  
-  // Attempt to extract a weight/size from the product name (e.g. 500g, 1kg) or default to empty
+  // Attempt to extract a weight/size from the product name (e.g. 500g, 1kg) or default to product unit
   const sizeMatch = product.name?.match(/(\d+(?:\.\d+)?\s*(?:g|kg|ml|l|oz|lb|pcs|pack))/i);
-  const variantText = sizeMatch ? sizeMatch[1] : (product.unit || "1 pc");
+  const variantText = sizeMatch ? sizeMatch[1].toLowerCase() : (product.unit || product.wholesale_unit || "1 pc");
 
   const isList = viewMode === "list";
+  const isOutOfStock = typeof product.stock === 'number' && product.stock <= 0;
 
   return (
     <div
       className={cn(
-        "group flex bg-transparent w-full h-full",
-        isList ? "flex-row h-[160px]" : "flex-col"
+        "group relative bg-white border border-[#E5E7EB] rounded-xl overflow-hidden shadow-[0_1px_4px_rgba(0,0,0,0.03)] hover:shadow-md hover:border-[#D1D5DB] transition-all flex w-full h-full",
+        isList ? "flex-row h-[168px]" : "flex-col"
       )}
     >
-      {/* Image Area Container */}
-      <div className={cn("w-full shrink-0", isList ? "w-[140px]" : "mb-2")}>
-        <div className={cn(
-          "relative bg-[#FDFBF7] border border-[#EBE4D8] rounded-2xl shadow-[0_2px_10px_rgba(95,90,84,0.04)] flex items-center justify-center overflow-visible transition-colors duration-300 group-hover:bg-white group-hover:border-[#E1D7C6]",
-          isList ? "w-full h-full p-2" : "w-full aspect-square p-2 md:p-3"
-        )}>
-          <button
-            onClick={handleWishlist}
-            className="absolute top-2 right-2 w-[28px] h-[28px] md:w-[32px] md:h-[32px] rounded-full bg-white text-[#C65A28] flex items-center justify-center shadow-[0_2px_8px_rgba(0,0,0,0.1)] hover:scale-105 active:scale-95 transition-all z-10"
-            aria-label="Toggle wishlist"
-          >
-            <Heart className={cn("w-[14px] h-[14px] md:w-[16px] md:h-[16px]", isWished ? "fill-[#C65A28]" : "stroke-[2px]")} />
-          </button>
-
-          {typeof product.stock === 'number' && product.stock <= 0 && (
-            <div className="absolute top-2 left-2 bg-[#B94A48] text-white text-[9px] md:text-[10px] font-bold px-2 py-1 rounded-md tracking-wide z-10 shadow-sm pointer-events-none uppercase">
-              {t('product.out_of_stock', 'Out of Stock')}
-            </div>
-          )}
-
-          <Link to={`/products/${product.id}`} className="block w-full h-full relative z-0">
-            <OptimizedImage 
-              src={product.image_url || "https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&q=80"} 
-              alt={product.name} 
-              imgClassName="w-full h-full object-contain mix-blend-multiply" 
-              className="w-full h-full" 
-              imageType="product"
-            />
-          </Link>
-          
-          {/* Circular Add Button */}
-          {!isList && (
-            <button 
-              onClick={handleAdd} 
-              disabled={typeof product.stock === 'number' && product.stock <= 0}
-              className={cn(
-                "absolute bottom-2 right-2 w-[30px] h-[30px] rounded-full flex items-center justify-center border-[1.5px] transition-all z-10",
-                typeof product.stock === 'number' && product.stock <= 0
-                  ? "bg-gray-200 border-gray-200 text-gray-400 cursor-not-allowed"
-                  : "bg-[#C65A28] text-white border-[#FDFBF7] group-hover:border-white shadow-[0_2px_8px_rgba(198,90,40,0.25)] hover:scale-105 active:scale-95"
-              )}
-              aria-label="Add to cart"
-            >
-              <Plus className="w-[18px] h-[18px] stroke-[2.5px]" />
-            </button>
-          )}
+      {/* Top-left badge flush against corner */}
+      {isOutOfStock ? (
+        <div className="absolute top-0 left-0 bg-[#B94A48] text-white text-[10px] md:text-[11px] font-bold px-2.5 py-1 rounded-br-xl tracking-wide z-10 pointer-events-none uppercase whitespace-nowrap">
+          {t('product.out_of_stock', 'Out of Stock')}
         </div>
-      </div>
+      ) : discountPercent > 0 ? (
+        <div className="absolute top-0 left-0 bg-[#B94A48] text-white text-[10px] md:text-[11px] font-bold px-2.5 py-1 rounded-br-xl tracking-wide z-10 pointer-events-none uppercase whitespace-nowrap tabular-nums">
+          {discountPercent}% OFF
+        </div>
+      ) : showFlashCard ? (
+        <div className="absolute top-0 left-0 bg-[#B94A48] text-white text-[10px] md:text-[11px] font-bold px-2.5 py-1 rounded-br-xl tracking-wide z-10 pointer-events-none uppercase whitespace-nowrap">
+          FLASH DEAL
+        </div>
+      ) : null}
 
-      {/* Info Area */}
-      <div className={cn("flex flex-col text-left flex-1", isList ? "p-3" : "py-1")}>
-        <Link to={`/products/${product.id}`} className="block">
-          <h3 className="text-[#111827] text-sm md:text-[15px] font-semibold leading-tight line-clamp-2 hover:text-[#C65A28] transition-colors">
-            {product.name}
-          </h3>
+      {/* Subtle wishlist toggle on hover or when wished */}
+      <button
+        onClick={handleWishlist}
+        className={cn(
+          "absolute top-2 right-2 w-7 h-7 rounded-full bg-white/95 text-[#C65A28] flex items-center justify-center shadow-sm border border-[#E5E7EB] hover:scale-105 active:scale-95 transition-all z-10",
+          isWished ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+        )}
+        aria-label="Toggle wishlist"
+      >
+        <Heart className={cn("w-3.5 h-3.5", isWished ? "fill-[#C65A28]" : "stroke-[2px]")} />
+      </button>
+
+      {/* Image Stage */}
+      <div
+        className={cn(
+          "relative bg-white flex items-center justify-center shrink-0",
+          isList ? "w-[140px] h-full p-2.5" : "w-full h-[150px] sm:h-[165px] p-2.5"
+        )}
+      >
+        <Link to={`/products/${product.id}`} className="block w-full h-full relative z-0">
+          <OptimizedImage
+            src={product.image_url || ""}
+            alt={product.name}
+            imgClassName="w-full h-full object-contain"
+            className="w-full h-full bg-white"
+            imageType="product"
+          />
         </Link>
-        
-        <p className="text-xs text-[#6B7280] mt-1">
-          {variantText}
-        </p>
-        
-        <div className="flex items-baseline gap-1 mt-auto pt-2">
-          <span className="text-[11px] md:text-xs font-bold text-[#C65A28]">KES</span>
-          <div className="flex items-baseline">
-            <span className="text-lg md:text-xl font-extrabold text-black tracking-tight">
-              {Number(whole).toLocaleString('en-US')}
-            </span>
-            <span className="text-xs md:text-sm font-bold text-black">
-              .{fraction}
-            </span>
-          </div>
-        </div>
-        
-        {isList && (
-          <button 
-            onClick={handleAdd} 
-            disabled={typeof product.stock === 'number' && product.stock <= 0}
+
+        {/* ODA Market Theme Circular Add Button */}
+        {!isList && (
+          <button
+            onClick={handleAdd}
+            disabled={isOutOfStock}
             className={cn(
-              "mt-auto self-end w-[32px] h-[32px] rounded-full flex items-center justify-center border-[1.5px] shadow-sm transition-transform",
-              typeof product.stock === 'number' && product.stock <= 0
-                ? "bg-gray-200 border-gray-200 text-gray-400 cursor-not-allowed"
-                : "bg-[#C65A28] text-white border-white hover:scale-105 active:scale-95"
+              "absolute bottom-2 right-2.5 w-[32px] h-[32px] rounded-full flex items-center justify-center border-[1.5px] border-white transition-all z-10",
+              isOutOfStock
+                ? "bg-gray-200 text-gray-400 cursor-not-allowed"
+                : "bg-[#C65A28] hover:bg-[#b04f22] text-white shadow-[0_2px_8px_rgba(198,90,40,0.28)] hover:scale-105 active:scale-95"
             )}
             aria-label="Add to cart"
           >
@@ -143,6 +141,73 @@ export const ProductCard = ({ product, index, viewMode = "grid" }: { product: an
           </button>
         )}
       </div>
+
+      {/* Info Area */}
+      <div className={cn("flex flex-col text-left flex-1 min-w-0", isList ? "p-3 justify-between" : "px-3 pb-3 pt-1")}>
+        <div>
+          {showFlashCard && (
+            (flashEndsInLabel && flashEndsInLabel !== 'Ended') ? (
+              <p className="text-[11px] md:text-[12px] font-bold text-[#B94A48] leading-tight mb-1 tabular-nums">
+                {flashEndsInLabel}
+              </p>
+            ) : (
+              <p className="text-[11px] md:text-[12px] font-bold text-[#B94A48] leading-tight mb-1">
+                Flash Deal
+              </p>
+            )
+          )}
+
+          <Link to={`/products/${product.id}`} className="block">
+            <h3 className="text-[#111827] text-[13px] md:text-[14px] font-normal leading-snug line-clamp-2 hover:text-[#C65A28] transition-colors">
+              {product.name}
+            </h3>
+          </Link>
+        </div>
+
+        <div className="mt-2">
+          <div className="flex items-baseline flex-wrap gap-1.5 tabular-nums">
+            <span className="text-[15px] md:text-[16px] font-extrabold text-black tracking-tight">
+              KES {regularPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+            {strikePrice > regularPrice && (
+              <span className="text-[11px] md:text-[12px] text-[#6B7280] line-through">
+                {strikePrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 mt-1">
+            <div className="min-w-0">
+              <p className="text-[11px] md:text-[12px] text-[#6B7280] leading-tight truncate">
+                {variantText}
+              </p>
+              {hasFlashDeal && flashEndStamp && (
+                <p className="mt-1 flex items-center gap-1 text-[11px] text-[#6B7280] leading-tight tabular-nums">
+                  <Clock className="w-3.5 h-3.5 shrink-0 stroke-[1.75]" />
+                  <span className="truncate">{flashEndStamp}</span>
+                </p>
+              )}
+            </div>
+
+            {isList && (
+              <button
+                onClick={handleAdd}
+                disabled={isOutOfStock}
+                className={cn(
+                  "shrink-0 w-[32px] h-[32px] rounded-full flex items-center justify-center border-[1.5px] border-white transition-all",
+                  isOutOfStock
+                    ? "bg-gray-200 text-gray-400 cursor-not-allowed"
+                    : "bg-[#C65A28] hover:bg-[#b04f22] text-white shadow-[0_2px_8px_rgba(198,90,40,0.28)] hover:scale-105 active:scale-95"
+                )}
+                aria-label="Add to cart"
+              >
+                <Plus className="w-[18px] h-[18px] stroke-[2.5px]" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 };
+

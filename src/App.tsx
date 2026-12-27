@@ -127,6 +127,10 @@ const AdminNotificationsPage = lazyWithRetry(() => import("./pages/admin/AdminNo
 const AdminDeveloperPage = lazyWithRetry(() => import("./pages/admin/AdminDeveloperPage"));
 const AdminAuditPage = lazyWithRetry(() => import("./pages/admin/AdminAuditPage"));
 const AdminDeliveryPersonnelPage = lazyWithRetry(() => import("./pages/admin/AdminDeliveryPersonnelPage"));
+const AdminStaffPage = lazyWithRetry(() => import("./pages/admin/AdminStaffPage"));
+const AdminFinancePage = lazyWithRetry(() => import("./pages/admin/AdminFinancePage"));
+const AdminDeliveriesPage = lazyWithRetry(() => import("./pages/admin/AdminDeliveriesPage"));
+const AdminFlashSalesPage = lazyWithRetry(() => import("./pages/admin/AdminFlashSalesPage"));
 
 // Lazy Loaded Delivery Personnel Panel Views
 const DeliveryOverviewView = lazyWithRetry(() => import("./pages/delivery/DeliveryPanelViews").then(m => ({ default: m.DeliveryOverviewView })));
@@ -303,8 +307,32 @@ export default function App() {
         return fetchProfile(userId, retries - 1, sessionUser);
       }
 
+      let profileRow: any = !error ? data : null;
+      let unresolvedError: any = error;
+
       if (error) {
-        logClientDeveloperError(error, { operation: "session" });
+        try {
+          const { data: sessionRes } = await supabase.auth.getSession();
+          const accessToken = sessionRes?.session?.access_token;
+          if (accessToken) {
+            const fallbackRes = await fetch("/api/auth/me-profile", {
+              headers: { Authorization: `Bearer ${accessToken}` },
+            });
+            if (fallbackRes.ok) {
+              const fallbackPayload = await fallbackRes.json().catch(() => null);
+              if (fallbackPayload?.success && fallbackPayload?.profile) {
+                profileRow = fallbackPayload.profile;
+                unresolvedError = null;
+              }
+            }
+          }
+        } catch {
+          // Keep original error to log below if fallback fails
+        }
+      }
+
+      if (unresolvedError) {
+        logClientDeveloperError(unresolvedError, { operation: "session" });
       }
 
       const activeSessionUser = sessionUser || useAuthStore.getState().user;
@@ -313,14 +341,14 @@ export default function App() {
         activeSessionUser?.user_metadata?.role === "delivery_personnel";
 
       let resolvedProfile: any = null;
-      if (!error && data) {
+      if (profileRow) {
         const normalizedRole =
-          data.role === "supplier"
+          profileRow.role === "supplier"
             ? "seller"
-            : data.role === "delivery_personnel" || isDeliveryMeta
+            : profileRow.role === "delivery_personnel" || isDeliveryMeta
               ? "delivery_personnel"
-              : data.role;
-        resolvedProfile = { ...data, role: normalizedRole };
+              : profileRow.role;
+        resolvedProfile = { ...profileRow, role: normalizedRole };
       } else if (isDeliveryMeta) {
         resolvedProfile = {
           id: userId,
@@ -424,30 +452,47 @@ export default function App() {
             </Route>
 
             {/* Admin Routes */}
-            <Route element={<ProtectedRoute allowedRoles={["admin", "super_admin", "moderator", "support_agent", "content_manager"]} />}>
+            <Route element={<ProtectedRoute allowedRoles={["admin", "super_admin", "manager", "cashier", "warehouse_staff", "moderator", "support_agent", "content_manager"]} />}>
               <Route path="/admin/dashboard" element={<AdminDashboardLayout />}>
                 <Route index element={<AdminDashboardHome />} />
                 <Route path="customers" element={<AdminUsersPage />} />
+                <Route path="wishlists" element={<AdminUsersPage />} />
+                <Route path="suppliers" element={<AdminUsersPage />} />
                 <Route path="analytics" element={<AdminAnalyticsPage />} />
-                                <Route path="storefront" element={<AdminStorefrontPage />} />
+                <Route path="storefront" element={<AdminStorefrontPage />} />
                 <Route path="products" element={<AdminProductsPage />} />
                 <Route path="products/:id" element={<AdminProductFormPage />} />
+                <Route path="variants" element={<AdminProductsPage />} />
                 <Route path="wholesale" element={<AdminWholesaleProductsPage />} />
                 <Route path="wholesale/:id" element={<AdminWholesaleProductFormPage />} />
                 <Route path="orders" element={<AdminOrdersPage />} />
                 <Route path="orders/:orderId" element={<AdminOrdersPage />} />
+                <Route path="payments" element={<AdminFinancePage key="finance-payments" defaultTab="payments" />} />
+                <Route path="refunds" element={<AdminFinancePage key="finance-refunds" defaultTab="refunds" />} />
+                <Route path="deliveries" element={<AdminDeliveriesPage />} />
                 <Route path="delivery-personnel" element={<AdminDeliveryPersonnelPage />} />
                 <Route path="third-party-collections" element={<AdminDeliveryPersonnelPage defaultTab="third_party" />} />
                 <Route path="discounts" element={<AdminDiscountsPage />} />
-                                <Route path="categories" element={<AdminCategoriesPage />} />
+                <Route path="flash-sales" element={<AdminFlashSalesPage />} />
+                <Route path="categories" element={<AdminCategoriesPage />} />
+                <Route path="subcategories" element={<AdminCategoriesPage />} />
                 <Route path="support" element={<AdminSupportPage />} />
                 <Route path="content" element={<AdminContentPage />} />
                 <Route path="marketing" element={<AdminMarketingPage />} />
                 <Route path="brands" element={<AdminBrandsPage />} />
                 <Route path="inventory" element={<AdminInventoryPage />} />
+                <Route path="warehouses" element={<AdminInventoryPage />} />
+                <Route path="transfers" element={<AdminInventoryPage />} />
+                <Route path="adjustments" element={<AdminInventoryPage />} />
+                <Route path="purchase-orders" element={<AdminInventoryPage />} />
                 <Route path="reviews" element={<AdminReviewsPage />} />
                 <Route path="media" element={<AdminMediaPage />} />
                 <Route path="reports" element={<AdminReportsPage />} />
+                <Route path="finance/revenue" element={<AdminFinancePage key="finance-revenue" defaultTab="revenue" />} />
+                <Route path="finance/expenses" element={<AdminFinancePage key="finance-expenses" defaultTab="expenses" />} />
+                <Route path="staff/employees" element={<AdminStaffPage key="staff-employees" defaultTab="employees" />} />
+                <Route path="staff/roles" element={<AdminStaffPage key="staff-roles" defaultTab="roles" />} />
+                <Route path="staff/permissions" element={<AdminStaffPage key="staff-permissions" defaultTab="permissions" />} />
                 <Route path="settings" element={<AdminSettingsPage />} />
                 <Route path="security" element={<AdminSecurityPage />} />
                 <Route path="ai" element={<AdminAIPage />} />

@@ -31,6 +31,33 @@ interface NotificationStoreState {
   reset: () => void;
 }
 
+async function getNotificationAuthHeaders(): Promise<Record<string, string> | null> {
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    if (!token) return null;
+    return {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function formatNotificationsRows(rows: any[]): AppNotification[] {
+  return (rows || []).map((row: any) => ({
+    id: row.id,
+    user_id: row.user_id,
+    order_id: parseOrderIdFromNotification(row),
+    type: row.type,
+    title: row.title,
+    message: row.message,
+    is_read: row.is_read !== undefined ? Boolean(row.is_read) : Boolean(row.read),
+    created_at: row.created_at || new Date().toISOString()
+  }));
+}
+
 export const useNotificationStore = create<NotificationStoreState>((set, get) => ({
   notifications: [],
   unreadCount: 0,
@@ -54,8 +81,29 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
         .order('created_at', { ascending: false })
         .limit(50);
 
+      let rows: any[] | null = !error ? data || [] : null;
+      let unresolvedError: any = error;
+
       if (error) {
-        const normalized = handleAppError(error, {
+        try {
+          const headers = await getNotificationAuthHeaders();
+          if (headers) {
+            const fallbackRes = await fetch('/api/notifications/mine', { headers });
+            if (fallbackRes.ok) {
+              const fallbackJson = await fallbackRes.json().catch(() => null);
+              if (fallbackJson?.success && Array.isArray(fallbackJson.notifications)) {
+                rows = fallbackJson.notifications;
+                unresolvedError = null;
+              }
+            }
+          }
+        } catch {
+          // Keep original error if fallback fails
+        }
+      }
+
+      if (unresolvedError || !rows) {
+        const normalized = handleAppError(unresolvedError || new Error('Failed to load notifications'), {
           operation: 'notification',
           fallbackMessage: 'Unable to load notifications. Please try again.',
         });
@@ -63,17 +111,7 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
         return;
       }
 
-      const formatted = (data || []).map((row: any) => ({
-        id: row.id,
-        user_id: row.user_id,
-        order_id: parseOrderIdFromNotification(row),
-        type: row.type,
-        title: row.title,
-        message: row.message,
-        is_read: row.is_read !== undefined ? Boolean(row.is_read) : Boolean(row.read),
-        created_at: row.created_at || new Date().toISOString()
-      }));
-
+      const formatted = formatNotificationsRows(rows);
       const unreadCount = formatted.filter((n: AppNotification) => !n.is_read).length;
 
       set({
@@ -83,6 +121,28 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
         error: null
       });
     } catch (err: any) {
+      try {
+        const headers = await getNotificationAuthHeaders();
+        if (headers) {
+          const fallbackRes = await fetch('/api/notifications/mine', { headers });
+          if (fallbackRes.ok) {
+            const fallbackJson = await fallbackRes.json().catch(() => null);
+            if (fallbackJson?.success && Array.isArray(fallbackJson.notifications)) {
+              const formatted = formatNotificationsRows(fallbackJson.notifications);
+              set({
+                notifications: formatted,
+                unreadCount: formatted.filter((n) => !n.is_read).length,
+                loading: false,
+                error: null
+              });
+              return;
+            }
+          }
+        }
+      } catch {
+        // Fall through to normal error handling
+      }
+
       const normalized = handleAppError(err, {
         operation: 'notification',
         fallbackMessage: 'Unable to load notifications. Please try again.',
@@ -108,6 +168,15 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
         .eq('id', id);
 
       if (error) {
+        const headers = await getNotificationAuthHeaders();
+        if (headers) {
+          const fallbackRes = await fetch('/api/notifications/mark-read', {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({ id }),
+          });
+          if (fallbackRes.ok) return;
+        }
         logClientDeveloperError(error, { operation: 'notification', extra: { notificationId: id } });
       }
     } catch (err) {
@@ -143,6 +212,18 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
       const { error } = await query;
 
       if (error) {
+        const headers = await getNotificationAuthHeaders();
+        if (headers) {
+          const fallbackRes = await fetch('/api/notifications/mark-read', {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(idSet ? { ids: Array.from(idSet) } : { all: true }),
+          });
+          if (fallbackRes.ok) {
+            notify.success('All order notifications marked as read');
+            return;
+          }
+        }
         notifyAppError(error, {
           operation: 'notification',
           fallbackMessage: 'Unable to update notifications right now.',
@@ -167,6 +248,14 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
     try {
       const { error } = await supabase.from('notifications').delete().eq('id', id);
       if (error) {
+        const headers = await getNotificationAuthHeaders();
+        if (headers) {
+          const fallbackRes = await fetch(`/api/notifications/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            headers,
+          });
+          if (fallbackRes.ok) return;
+        }
         logClientDeveloperError(error, { operation: 'notification', extra: { notificationId: id } });
       }
     } catch (err) {

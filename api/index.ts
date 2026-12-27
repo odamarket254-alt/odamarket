@@ -8,6 +8,7 @@ import webhookRoutes from "../routes/webhookRoutes.js";
 import debugRoutes from "./debugRoutes.js";
 import deliveryRoutes from "../routes/deliveryRoutes.js";
 import notificationRoutes from "../routes/notificationRoutes.js";
+import adminRoutes from "../routes/adminRoutes.js";
 import { handlePayHeroCallback } from "../routes/payheroCallback.js";
 import rateLimit from "express-rate-limit";
 import { apiErrorMiddleware, sendSafeApiError } from "../routes/apiErrorHandler.js";
@@ -38,6 +39,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/checkout", checkoutRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/delivery", deliveryRoutes);
+app.use("/api/admin", adminRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/debug", debugRoutes);
 

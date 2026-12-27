@@ -18,6 +18,8 @@ import {
   PAYHERO_CUSTOMER_MESSAGES,
   CUSTOMER_MESSAGES
 } from '../src/lib/errorMapper.js';
+import { commitOrderPromotionsOnPaidPayment } from './promotionsService.js';
+import { recordAdminAuditLog } from './adminAuditService.js';
 
 // Structured logging helper that sanitizes sensitive data
 export function logPaymentEvent(
@@ -1147,6 +1149,33 @@ export async function processAuthoritativePaymentVerification({
           });
         }
       }
+    }
+
+    // 14b. Commit Flash Sale promo stock & Coupon/Campaign conversion attribution + Finance audit log
+    try {
+      await commitOrderPromotionsOnPaidPayment(supabase, updatedOrder, items || []);
+      void recordAdminAuditLog(supabase, {
+        actor: {
+          userId: order.user_id || null,
+          email: profile?.email || null,
+          name: [profile?.first_name, profile?.last_name].filter(Boolean).join(' ').trim() || 'Customer',
+          role: profile?.role || 'customer'
+        },
+        action: 'payment.verified',
+        module: 'finance',
+        entityType: 'orders',
+        entityId: cleanOrderId,
+        entityLabel: updatedOrder.order_number || cleanOrderId,
+        newValues: {
+          payment_status: 'success',
+          total: Number(updatedOrder.total || 0),
+          mpesa_receipt_number: finalMpesaReceipt || null,
+          payhero_reference: finalPayheroRef || null,
+          source
+        }
+      });
+    } catch {
+      // Non-fatal so verified order completion never fails
     }
 
     // 15. Send Order Confirmation SMS

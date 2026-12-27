@@ -7,10 +7,12 @@ import { cn } from "../lib/utils";
 import { ProductCard } from "../components/products/ProductCard";
 import { useTranslation } from "../context/LanguageContext";
 import { CUSTOMER_MESSAGES, logClientDeveloperError } from "../lib/errorHandling";
+import { useFlashSales } from "../hooks/useFlashSales";
 
 const ITEMS_PER_PAGE = 20;
 
 export default function ProductsPage() {
+  useFlashSales();
   const { t, language } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   

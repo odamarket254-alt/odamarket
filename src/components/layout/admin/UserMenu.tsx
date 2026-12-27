@@ -7,6 +7,8 @@ import {
   User, Settings, Lock, Activity, HelpCircle, LogOut, ChevronDown 
 } from 'lucide-react';
 
+import { adminApi } from '../../../lib/adminApi';
+
 interface UserMenuProps {
   user: any;
 }
@@ -17,6 +19,11 @@ export default function UserMenu({ user }: UserMenuProps) {
   const navigate = useNavigate();
 
   const handleLogout = async () => {
+    try {
+      await adminApi.post('/audit/session-event', { event: 'logout' });
+    } catch {
+      // Best-effort audit capture should never block logout
+    }
     await supabase.auth.signOut().catch(console.error);
     navigate('/login');
   };

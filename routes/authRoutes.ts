@@ -17,6 +17,7 @@ import {
 } from '../emailService.js';
 import { sendSafeApiError, logServerError } from './apiErrorHandler.js';
 import { CUSTOMER_MESSAGES, normalizeError } from '../src/lib/errorMapper.js';
+import { recordAdminAuditLog, extractRequestAuditMeta } from './adminAuditService.js';
 
 const router = express.Router();
 
@@ -908,6 +909,20 @@ router.post('/admin/delete-user', async (req, res) => {
       }
 
       console.log(`[Auth:soft-delete] Successfully soft-deleted user ${targetUserId}`);
+      void recordAdminAuditLog(supabaseAdmin, {
+        actor: {
+          userId: null,
+          email: 'admin@odamarket.co.ke',
+          role: 'admin'
+        },
+        action: 'staff.account_deactivated',
+        module: 'staff',
+        entityType: 'profiles',
+        entityId: targetUserId,
+        entityLabel: targetUserId,
+        newValues: { is_deleted: true, deleted_at: nowIso },
+        ...extractRequestAuditMeta(req)
+      });
       return res.status(200).json({
         success: true,
         softDeleted: true,
@@ -1105,6 +1120,21 @@ router.post('/admin/restore-user', async (req, res) => {
     } catch (profileErr) {
       console.warn('[Auth:restore-user] Profile update notice:', profileErr);
     }
+
+    void recordAdminAuditLog(supabaseAdmin, {
+      actor: {
+        userId: null,
+        email: 'admin@odamarket.co.ke',
+        role: 'admin'
+      },
+      action: 'staff.account_restored',
+      module: 'staff',
+      entityType: 'profiles',
+      entityId: targetUserId,
+      entityLabel: existingUser?.email || targetUserId,
+      newValues: { is_deleted: false, status: 'active' },
+      ...extractRequestAuditMeta(req)
+    });
 
     return res.status(200).json({
       success: true,
@@ -2040,12 +2070,24 @@ router.post('/login-initiate', async (req, res) => {
       // Ignore if delivery_personnel table is not yet created
     }
 
-    // Look up user profile for email / first_name
+    // Look up user profile for email / first_name / account status
     const { data: profileData } = await supabaseAdmin
       .from('profiles')
-      .select('id, email, first_name, last_name, role, verified')
+      .select('id, email, first_name, last_name, role, verified, status, is_deleted')
       .eq('id', authenticatedUser.id)
       .maybeSingle();
+
+    if (
+      profileData?.is_deleted ||
+      profileData?.status === 'suspended' ||
+      profileData?.status === 'deactivated' ||
+      profileData?.status === 'inactive'
+    ) {
+      return res.status(403).json({
+        errorCode: 'ACCOUNT_DEACTIVATED',
+        error: 'Your account is currently suspended or deactivated. Please contact an ODA Market administrator.'
+      });
+    }
 
     const targetEmail = (
       authenticatedUser.email ||
@@ -2291,6 +2333,60 @@ router.post('/login-verify-otp', async (req, res) => {
           role: 'delivery_personnel'
         };
       }
+    }
+
+    const resolvedRole = resolvedProfile?.role || userData?.user?.app_metadata?.role || userData?.user?.user_metadata?.role || 'customer';
+    const isStaffRole = [
+      'admin',
+      'super_admin',
+      'manager',
+      'cashier',
+      'warehouse_staff',
+      'moderator',
+      'support_agent',
+      'content_manager',
+      'delivery_personnel'
+    ].includes(String(resolvedRole).toLowerCase());
+
+    if (
+      resolvedProfile?.is_deleted ||
+      resolvedProfile?.status === 'suspended' ||
+      resolvedProfile?.status === 'deactivated' ||
+      resolvedProfile?.status === 'inactive'
+    ) {
+      return res.status(403).json({
+        errorCode: 'ACCOUNT_DEACTIVATED',
+        error: 'Your account is currently suspended or deactivated. Please contact ODA Market support.'
+      });
+    }
+
+    // Record last_login_at & login audit trail
+    const loginNowIso = new Date().toISOString();
+    try {
+      await supabaseAdmin
+        .from('profiles')
+        .update({ last_login_at: loginNowIso } as any)
+        .eq('id', record.user_id);
+    } catch {
+      // Non-fatal if column not yet migrated
+    }
+
+    if (isStaffRole) {
+      void recordAdminAuditLog(supabaseAdmin, {
+        actor: {
+          userId: record.user_id,
+          email: resolvedProfile?.email || userData?.user?.email || record.email,
+          name: [resolvedProfile?.first_name, resolvedProfile?.last_name].filter(Boolean).join(' ').trim() || null,
+          role: resolvedRole
+        },
+        action: 'auth.login',
+        module: 'security',
+        entityType: 'profiles',
+        entityId: record.user_id,
+        entityLabel: resolvedProfile?.email || record.email,
+        newValues: { role: resolvedRole, last_login_at: loginNowIso },
+        ...extractRequestAuditMeta(req)
+      });
     }
 
     return res.status(200).json({
@@ -2757,6 +2853,85 @@ router.post('/password-changed-notify', async (req, res) => {
     logServerError('error', err, { operation: 'password_reset' });
     // Never block or roll back an already-succeeded password change
     return res.status(200).json({ success: false });
+  }
+});
+
+/**
+ * GET /api/auth/me-profile
+ * Returns the authenticated caller's own profile row via supabaseAdmin so client
+ * session hydration succeeds reliably even if a client-side RLS policy is mid-migration.
+ */
+router.get('/me-profile', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({
+        success: false,
+        error: CUSTOMER_MESSAGES.sessionExpired,
+        errorCode: 'SESSION_EXPIRED'
+      });
+    }
+
+    const token = authHeader.split(' ')[1];
+    const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(token);
+    if (userError || !userData?.user) {
+      return res.status(401).json({
+        success: false,
+        error: CUSTOMER_MESSAGES.sessionExpired,
+        errorCode: 'SESSION_EXPIRED'
+      });
+    }
+
+    const authUser = userData.user;
+    const { data: profileRow, error: profileErr } = await supabaseAdmin
+      .from('profiles')
+      .select('*')
+      .eq('id', authUser.id)
+      .maybeSingle();
+
+    if (profileErr) {
+      return sendSafeApiError(res, profileErr, {
+        operation: 'session',
+        httpStatus: 500,
+        customerMessage: CUSTOMER_MESSAGES.general,
+        userId: authUser.id
+      });
+    }
+
+    const isDeliveryMeta =
+      (authUser.app_metadata as any)?.role === 'delivery_personnel' ||
+      (authUser.user_metadata as any)?.role === 'delivery_personnel';
+
+    const rawRole =
+      profileRow?.role ||
+      (authUser.app_metadata as any)?.role ||
+      (authUser.user_metadata as any)?.role ||
+      'customer';
+
+    const normalizedRole =
+      rawRole === 'supplier'
+        ? 'seller'
+        : rawRole === 'delivery_personnel' || isDeliveryMeta
+          ? 'delivery_personnel'
+          : rawRole;
+
+    const profile = profileRow
+      ? { ...profileRow, role: normalizedRole }
+      : {
+          id: authUser.id,
+          email: authUser.email || '',
+          first_name: (authUser.user_metadata as any)?.first_name || '',
+          last_name: (authUser.user_metadata as any)?.last_name || '',
+          full_name: (authUser.user_metadata as any)?.full_name || '',
+          role: normalizedRole
+        };
+
+    return res.status(200).json({ success: true, profile });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, {
+      operation: 'session',
+      customerMessage: CUSTOMER_MESSAGES.general
+    });
   }
 });
 

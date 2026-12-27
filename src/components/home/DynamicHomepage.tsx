@@ -1,12 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { Loader2, RefreshCw, Megaphone, ArrowRight } from 'lucide-react';
 import { HomepageSection, SectionProduct } from '../../types/homepage';
 import { HeroBannerSection } from './sections/HeroBannerSection';
 import { ProductGridSection } from './sections/ProductGridSection';
 import { CategoryGridSection } from './sections/CategoryGridSection';
 import { WholesaleSection } from './WholesaleSection';
 import { CUSTOMER_MESSAGES, handleAppError, logClientDeveloperError } from '../../lib/errorHandling';
+import { useFlashSales } from '../../hooks/useFlashSales';
+import { useStoreSettings } from '../../hooks/useStoreSettings';
+import { adminApi } from '../../lib/adminApi';
 
 export const DynamicHomepage = () => {
   const [sections, setSections] = useState<HomepageSection[]>([]);
@@ -16,6 +20,8 @@ export const DynamicHomepage = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const { campaigns, items: activeFlashSaleItems } = useFlashSales();
+  useStoreSettings();
 
   const fetchHomepageData = useCallback(async () => {
     try {
@@ -108,7 +114,25 @@ export const DynamicHomepage = () => {
   useEffect(() => {
     fetchHomepageData();
 
-}, [fetchHomepageData]);
+    const scheduleRefresh = () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = setTimeout(() => {
+        void fetchHomepageData();
+      }, 350);
+    };
+
+    const channel = supabase
+      .channel('oda_storefront_live_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'homepage_sections' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'featured_products' }, scheduleRefresh)
+      .subscribe();
+
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [fetchHomepageData]);
 
   if (error && sections.length === 0) {
     return (
@@ -137,9 +161,77 @@ export const DynamicHomepage = () => {
   }
 
   const wholesaleProducts = allProducts.filter(p => p.is_wholesale);
+  const topAnnouncement = campaigns.find(
+    (c: any) => c.campaign_type === 'announcement' || c.campaign_type === 'banner'
+  ) as any;
+  const hasFlashSection = sections.some(
+    (s) => s.type === 'flash_deals' || s.type === 'flash_sales' || s.type === 'sale'
+  );
+  const hasAnyFlashProducts =
+    activeFlashSaleItems.length > 0 || allProducts.some((p) => Boolean(p.is_flash_sale));
+
+  const renderFallbackFlashSection = () => (
+    <div className="w-full" key="live-flash-sales">
+      <ProductGridSection
+        section={{
+          id: 'live-flash-sales',
+          type: 'flash_deals',
+          name: 'Flash Sales',
+          title: 'Flash Sales',
+          subtitle: 'Limited-time deals ending soon',
+          is_active: true,
+          sort_order: 2,
+          settings: { max_products: 10, show_view_all: true },
+          created_at: '',
+          updated_at: '',
+        }}
+        allProducts={allProducts.length > 0 ? allProducts : undefined}
+      />
+    </div>
+  );
+
+  // Place live Flash Sales section right after category_grid (or after hero_banner, or at top) if not already in homepage_sections
+  const categoryIdx = sections.findIndex((s) => s.type === 'category_grid');
+  const heroIdx = sections.findIndex((s) => s.type === 'hero_banner');
+  const fallbackInsertAfterIdx = categoryIdx >= 0 ? categoryIdx : heroIdx >= 0 ? heroIdx : -1;
 
   return (
     <div className="flex flex-col gap-0 pb-20">
+      {topAnnouncement && (
+        <div className="max-w-[1280px] mx-auto w-full px-4 sm:px-6 md:px-12 pt-3">
+          <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-2.5 text-sm text-[#3A2418]">
+              <span className="p-1.5 rounded-lg bg-[#C65A28]/10 text-[#C65A28] shrink-0">
+                <Megaphone className="w-4 h-4" />
+              </span>
+              <div>
+                {topAnnouncement.badge_text && (
+                  <span className="font-bold text-[#C65A28] mr-2 uppercase text-xs tracking-wide">
+                    {topAnnouncement.badge_text}
+                  </span>
+                )}
+                <span className="font-semibold">{topAnnouncement.title}</span>
+                {topAnnouncement.description && (
+                  <span className="text-[#5F5A54] hidden sm:inline"> — {topAnnouncement.description}</span>
+                )}
+              </div>
+            </div>
+            {(topAnnouncement.cta_link || topAnnouncement.cta_url) && (
+              <Link
+                to={topAnnouncement.cta_link || topAnnouncement.cta_url || '/products'}
+                onClick={() => {
+                  void adminApi.publicPost(`/public/campaigns/${topAnnouncement.id}/track`, { event: 'click' });
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C65A28] hover:underline whitespace-nowrap shrink-0"
+              >
+                {topAnnouncement.cta_text || topAnnouncement.cta_label || 'Shop Now'}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
+      {!hasFlashSection && hasAnyFlashProducts && fallbackInsertAfterIdx === -1 && renderFallbackFlashSection()}
       {sections.map((section, index) => {
         const renderContent = () => {
           switch (section.type) {
@@ -150,7 +242,7 @@ export const DynamicHomepage = () => {
               return null;
             case 'wholesale_products':
               return (
-                <div className={index % 2 === 1 ? "w-full bg-[#E8DCC9] py-8" : "w-full"} key={section.id}>
+                <div className={index % 2 === 1 ? "w-full bg-[#E8DCC9] py-2" : "w-full"} key={section.id}>
                   <WholesaleSection products={wholesaleProducts.length > 0 ? wholesaleProducts : undefined} />
                 </div>
               );
@@ -171,7 +263,7 @@ export const DynamicHomepage = () => {
                 .filter(fp => fp.section_id === section.id)
                 .sort((a, b) => a.sort_order - b.sort_order);
               return (
-                <div className={index % 2 === 1 ? "w-full bg-[#E8DCC9] py-8" : "w-full"} key={section.id}>
+                <div className={index % 2 === 1 ? "w-full bg-[#E8DCC9] py-2" : "w-full"} key={section.id}>
                   <ProductGridSection 
                     section={section} 
                     sectionProducts={sectionProducts} 
@@ -181,7 +273,10 @@ export const DynamicHomepage = () => {
               );
             
             case 'featured_products':
+            case 'featured':
             case 'flash_deals':
+            case 'flash_sales':
+            case 'sale':
             case 'best_sellers':
             case 'new_arrivals':
             case 'best_deals':
@@ -195,7 +290,7 @@ export const DynamicHomepage = () => {
             case 'recently_restocked':
             case 'limited_stock':
               return (
-                <div className={index % 2 === 1 ? "w-full bg-[#E8DCC9] py-8" : "w-full"} key={section.id}>
+                <div className={index % 2 === 1 ? "w-full bg-[#E8DCC9] py-2" : "w-full"} key={section.id}>
                   <ProductGridSection 
                     section={section} 
                     allProducts={allProducts.length > 0 ? allProducts : undefined}
@@ -208,7 +303,12 @@ export const DynamicHomepage = () => {
           }
         };
 
-        return renderContent();
+        return (
+          <React.Fragment key={section.id}>
+            {renderContent()}
+            {!hasFlashSection && hasAnyFlashProducts && index === fallbackInsertAfterIdx && renderFallbackFlashSection()}
+          </React.Fragment>
+        );
       })}
     </div>
   );

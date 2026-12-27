@@ -7,7 +7,11 @@ const router = express.Router();
 
 function getSupabase(): SupabaseClient | null {
   const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "").trim().replace(/^["']|["']$/g, "");
-  const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim().replace(/^["']|["']$/g, "");
+  const supabaseServiceKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.VITE_SUPABASE_SERVICE_ROLE_KEY ||
+    ""
+  ).trim().replace(/^["']|["']$/g, "");
   if (!supabaseUrl || !supabaseServiceKey) {
     return null;
   }
@@ -58,6 +62,149 @@ async function authenticateUser(req: express.Request, res: express.Response, nex
     });
   }
 }
+
+/**
+ * GET /api/notifications/mine
+ * Authenticated user-scoped notification fetch (bypasses RLS recursion issues safely)
+ */
+router.get('/mine', authenticateUser, async (req, res) => {
+  const user = (req as any).user;
+  const supabase = getSupabase();
+  if (!supabase) {
+    return sendSafeApiError(res, new Error('Database service unavailable'), {
+      operation: 'notification',
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('notifications')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      return sendSafeApiError(res, error, {
+        operation: 'notification',
+        customerMessage: CUSTOMER_MESSAGES.general,
+        userId: user.id,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      notifications: data || [],
+    });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, {
+      operation: 'notification',
+      customerMessage: CUSTOMER_MESSAGES.general,
+      userId: user.id,
+    });
+  }
+});
+
+/**
+ * PATCH /api/notifications/mark-read
+ * Authenticated user-scoped mark-as-read handler
+ */
+router.patch('/mark-read', authenticateUser, async (req, res) => {
+  const user = (req as any).user;
+  const { id, ids, all } = req.body || {};
+  const supabase = getSupabase();
+  if (!supabase) {
+    return sendSafeApiError(res, new Error('Database service unavailable'), {
+      operation: 'notification',
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
+  }
+
+  try {
+    let query = supabase
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('user_id', user.id);
+
+    if (typeof id === 'string' && id.trim()) {
+      query = query.eq('id', id.trim());
+    } else if (Array.isArray(ids) && ids.length > 0) {
+      query = query.in('id', ids.map((item: any) => String(item)));
+    } else if (all) {
+      query = query.eq('is_read', false);
+    } else {
+      return res.status(400).json({
+        success: false,
+        error: 'Notification identifier is required.',
+      });
+    }
+
+    const { error } = await query;
+    if (error) {
+      return sendSafeApiError(res, error, {
+        operation: 'notification',
+        customerMessage: CUSTOMER_MESSAGES.general,
+        userId: user.id,
+      });
+    }
+
+    return res.status(200).json({ success: true });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, {
+      operation: 'notification',
+      customerMessage: CUSTOMER_MESSAGES.general,
+      userId: user.id,
+    });
+  }
+});
+
+/**
+ * DELETE /api/notifications/:id
+ * Authenticated user-scoped delete handler
+ */
+router.delete('/:id', authenticateUser, async (req, res) => {
+  const user = (req as any).user;
+  const notificationId = req.params.id;
+  if (!notificationId) {
+    return res.status(400).json({ success: false, error: 'Notification ID is required.' });
+  }
+
+  const supabase = getSupabase();
+  if (!supabase) {
+    return sendSafeApiError(res, new Error('Database service unavailable'), {
+      operation: 'notification',
+      httpStatus: 500,
+      customerMessage: CUSTOMER_MESSAGES.general,
+    });
+  }
+
+  try {
+    const { error } = await supabase
+      .from('notifications')
+      .delete()
+      .eq('id', notificationId)
+      .eq('user_id', user.id);
+
+    if (error) {
+      return sendSafeApiError(res, error, {
+        operation: 'notification',
+        customerMessage: CUSTOMER_MESSAGES.general,
+        userId: user.id,
+      });
+    }
+
+    return res.status(200).json({ success: true });
+  } catch (err: any) {
+    return sendSafeApiError(res, err, {
+      operation: 'notification',
+      customerMessage: CUSTOMER_MESSAGES.general,
+      userId: user.id,
+    });
+  }
+});
 
 /**
  * POST /api/notifications/broadcast-announcement

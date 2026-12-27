@@ -3,7 +3,7 @@ import { useAuthStore } from "../../store/useAuthStore";
 import { Loader2 } from "lucide-react";
 
 interface ProtectedRouteProps {
-  allowedRoles: Array<"customer" | "buyer" | "seller" | "admin" | "super_admin" | "moderator" | "support_agent" | "content_manager" | "delivery_personnel">;
+  allowedRoles: Array<"customer" | "buyer" | "seller" | "admin" | "super_admin" | "manager" | "cashier" | "warehouse_staff" | "moderator" | "support_agent" | "content_manager" | "delivery_personnel">;
 }
 
 export default function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
@@ -37,6 +37,8 @@ export default function ProtectedRoute({ allowedRoles }: ProtectedRouteProps) {
       fallbackDashboard = "/buyer/dashboard";
     } else if (profile.role === "delivery_personnel") {
       fallbackDashboard = "/delivery/dashboard";
+    } else if (["admin", "super_admin", "manager", "cashier", "warehouse_staff", "moderator", "support_agent", "content_manager"].includes(profile.role)) {
+      fallbackDashboard = "/admin/dashboard";
     }
     return <Navigate to={fallbackDashboard} replace />;
   }

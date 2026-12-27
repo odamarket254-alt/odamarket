@@ -44,9 +44,14 @@ import {
   RotateCcw,
   Info,
   ChevronRight,
-  Headphones
+  Headphones,
+  Tag,
+  X
 } from "lucide-react";
 import { useTranslation } from "../context/LanguageContext";
+import { useStoreSettings } from "../hooks/useStoreSettings";
+import { useFlashSales } from "../hooks/useFlashSales";
+import { adminApi } from "../lib/adminApi";
 
 export default function CheckoutPage() {
   const { t, language } = useTranslation();
@@ -71,6 +76,18 @@ export default function CheckoutPage() {
   const userPhone = profile?.phone_number || profile?.phone || user?.phone || user?.user_metadata?.phone || "";
 
   const [coupon, setCoupon] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    discountType: string;
+    discountValue: number;
+    discountAmount: number;
+    freeShipping: boolean;
+    description?: string;
+  } | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
+  const { config: storeConfig } = useStoreSettings();
+  const { itemsByProductId } = useFlashSales();
   const [isGeneratingWA, setIsGeneratingWA] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
@@ -443,9 +460,47 @@ export default function CheckoutPage() {
     };
   }, [resumeOrderId, isAuthLoading, user]);
 
-  const subtotal = getCartSubtotal();
-  const deliveryFee = getDeliveryFee();
-  const cartTotal = getCartTotal();
+  const getEffectiveUnitPrice = (item: { id: string; price: string | number }) => {
+    const flashDeal = itemsByProductId[item.id];
+    if (flashDeal && flashDeal.remaining_promo_stock > 0) {
+      return Number(flashDeal.flash_price);
+    }
+    return parseFloat(String(item.price).replace(/[^0-9.]/g, '')) || 0;
+  };
+
+  const subtotal = items.reduce(
+    (sum, item) => sum + getEffectiveUnitPrice(item) * (Number(item.quantity) || 1),
+    0
+  );
+
+  const deliveryCfg = storeConfig?.delivery || {
+    standard_fee: 0,
+    express_fee: 250,
+    pickup_fee: 0,
+    free_delivery_threshold: 0,
+  };
+  const computeDynamicDeliveryFee = (method: string, currentSubtotal: number) => {
+    let base =
+      method === 'express'
+        ? Number(deliveryCfg.express_fee ?? 250)
+        : method === 'pickup'
+        ? Number(deliveryCfg.pickup_fee ?? 0)
+        : Number(deliveryCfg.standard_fee ?? 0);
+    const threshold = Number(deliveryCfg.free_delivery_threshold ?? 0);
+    if (method === 'standard' && threshold > 0 && currentSubtotal >= threshold) {
+      base = 0;
+    }
+    return Math.max(0, base);
+  };
+
+  const deliveryFee = computeDynamicDeliveryFee(deliveryMethod, subtotal);
+  const couponDiscountAmount = appliedCoupon ? Number(appliedCoupon.discountAmount || 0) : 0;
+  const freeShippingFromCoupon = Boolean(appliedCoupon?.freeShipping);
+  const finalCartDeliveryFee = freeShippingFromCoupon ? 0 : deliveryFee;
+  const cartTotal = Math.max(
+    0,
+    subtotal + finalCartDeliveryFee - (freeShippingFromCoupon ? 0 : couponDiscountAmount)
+  );
 
   const resumedNotes = (() => {
     if (!resumedOrder?.notes) return null;
@@ -464,16 +519,69 @@ export default function CheckoutPage() {
         image_url: oi.product_image || "",
         quantity: Number(oi.quantity) || 1
       }))
-    : items;
+    : items.map((item) => ({
+        ...item,
+        price: String(getEffectiveUnitPrice(item))
+      }));
 
   const resumedItemsSubtotal = resumedOrderItems.reduce(
     (sum, oi) => sum + Number(oi.subtotal ?? oi.total_price ?? (Number(oi.unit_price || 0) * Number(oi.quantity || 1))),
     0
   );
   const effectiveSubtotal = resumedOrder ? Number(resumedOrder.subtotal ?? resumedItemsSubtotal) : subtotal;
-  const effectiveDeliveryFee = resumedOrder ? Number(resumedOrder.delivery_fee ?? 0) : deliveryFee;
-  const effectiveTotal = resumedOrder ? Number(resumedOrder.total ?? (effectiveSubtotal + effectiveDeliveryFee)) : cartTotal;
+  const effectiveDeliveryFee = resumedOrder ? Number(resumedOrder.delivery_fee ?? 0) : finalCartDeliveryFee;
+  const effectiveDiscount = resumedOrder ? Number(resumedOrder.discount_amount ?? 0) : (freeShippingFromCoupon ? 0 : couponDiscountAmount);
+  const effectiveTotal = resumedOrder
+    ? Number(resumedOrder.total ?? Math.max(0, effectiveSubtotal + effectiveDeliveryFee - effectiveDiscount))
+    : cartTotal;
   const effectiveDeliveryMethod = resumedOrder ? (resumedNotes?.deliveryMethod || "standard") : deliveryMethod;
+
+  const validateAndApplyCoupon = async (rawCode: string, silent = false) => {
+    const clean = rawCode.trim().toUpperCase();
+    if (!clean) {
+      if (!silent) setCouponError("Please enter a coupon code.");
+      return;
+    }
+    setIsValidatingCoupon(true);
+    setCouponError(null);
+    try {
+      const hasWholesaleItems = items.some((i) => String(i.id).endsWith('_wholesale'));
+      const data = await adminApi.post('/public/validate-coupon', {
+        code: clean,
+        subtotal,
+        deliveryMethod,
+        hasWholesaleItems,
+      });
+      setAppliedCoupon({
+        code: data.coupon?.code || clean,
+        discountType: data.coupon?.discount_type || 'fixed',
+        discountValue: Number(data.coupon?.discount_value || 0),
+        discountAmount: Number(data.discountAmount || 0),
+        freeShipping: Boolean(data.freeShipping),
+        description: data.coupon?.description || '',
+      });
+      setCoupon(data.coupon?.code || clean);
+      if (!silent) {
+        notify.success(`Coupon ${data.coupon?.code || clean} applied!`);
+      }
+    } catch (err: any) {
+      setAppliedCoupon(null);
+      const msg = err?.message || "Invalid or expired coupon code.";
+      setCouponError(msg);
+      if (!silent) {
+        notify.error(msg);
+      }
+    } finally {
+      setIsValidatingCoupon(false);
+    }
+  };
+
+  useEffect(() => {
+    if (appliedCoupon?.code && !resumedOrder) {
+      void validateAndApplyCoupon(appliedCoupon.code, true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deliveryMethod, subtotal]);
 
   // Redirect to cart if empty (skip when resuming an existing order via ?orderId=)
   useEffect(() => {
@@ -559,7 +667,8 @@ export default function CheckoutPage() {
             contactDetails,
             paymentMethod: 'M-Pesa (PayHero)',
             deliveryMethod,
-            deliveryFee,
+            deliveryFee: effectiveDeliveryFee,
+            couponCode: appliedCoupon?.code || undefined,
             pickupPointId: deliveryMethod === 'pickup' && selectedPickupPointId ? selectedPickupPointId : undefined,
             existingOrderId: cleanExistingOrderId
           })
@@ -1618,7 +1727,11 @@ export default function CheckoutPage() {
                         <div className="flex-1">
                           <div className="flex justify-between items-center">
                             <span className="text-[slate-900] font-bold text-[14px]">Standard Delivery</span>
-                            <span className="text-[#C65A28] font-bold text-[14px]">FREE</span>
+                            <span className="text-[#C65A28] font-bold text-[14px]">
+                              {computeDynamicDeliveryFee('standard', subtotal) > 0
+                                ? `Ksh ${computeDynamicDeliveryFee('standard', subtotal).toLocaleString()}`
+                                : 'FREE'}
+                            </span>
                           </div>
                           <span className="text-[#6B7280] text-[12px]">Estimated Tomorrow</span>
                         </div>
@@ -1638,7 +1751,11 @@ export default function CheckoutPage() {
                         <div className="flex-1">
                           <div className="flex justify-between items-center">
                             <span className="text-[slate-900] font-bold text-[14px]">Express</span>
-                            <span className="text-[slate-900] font-bold text-[14px]">Ksh 250</span>
+                            <span className="text-[slate-900] font-bold text-[14px]">
+                              {computeDynamicDeliveryFee('express', subtotal) > 0
+                                ? `Ksh ${computeDynamicDeliveryFee('express', subtotal).toLocaleString()}`
+                                : 'FREE'}
+                            </span>
                           </div>
                         </div>
                       </label>
@@ -1657,7 +1774,11 @@ export default function CheckoutPage() {
                         <div className="flex-1">
                           <div className="flex justify-between items-center">
                             <span className="text-[slate-900] font-bold text-[14px]">Pickup</span>
-                            <span className="text-[#C65A28] font-bold text-[14px]">FREE</span>
+                            <span className="text-[#C65A28] font-bold text-[14px]">
+                              {computeDynamicDeliveryFee('pickup', subtotal) > 0
+                                ? `Ksh ${computeDynamicDeliveryFee('pickup', subtotal).toLocaleString()}`
+                                : 'FREE'}
+                            </span>
                           </div>
                         </div>
                       </label>
@@ -1902,41 +2023,92 @@ export default function CheckoutPage() {
                 </div>
 
                 {!resumedOrder && (
-                  <div className="mb-6 flex">
-                    <input 
-                      type="text" 
-                      placeholder="Coupon Code" 
-                      value={coupon}
-                      onChange={(e) => setCoupon(e.target.value)}
-                      className="flex-1 h-[44px] px-3 border border-[#E5E7EB] border-r-0 rounded-l-[10px] outline-none focus:border-[slate-900] transition-colors text-[13px] text-[#3A2418] dark:text-[#3A2418] placeholder:text-[#8B857D] caret-slate-900"
-                    />
-                    <button className="h-[44px] px-4 bg-[slate-900] text-white font-bold text-[13px] rounded-r-[10px] hover:bg-[slate-900]/90 transition-colors shrink-0">
-                      Apply
-                    </button>
+                  <div className="mb-6">
+                    {appliedCoupon ? (
+                      <div className="flex items-center justify-between bg-[#FAF5EC] border border-[#C65A28]/30 rounded-[10px] px-3 py-2.5">
+                        <div className="flex items-center gap-2 text-xs font-bold text-[#3A2418]">
+                          <Tag className="w-3.5 h-3.5 text-[#C65A28]" />
+                          <span>{appliedCoupon.code}</span>
+                          <span className="text-[#C65A28]">
+                            ({appliedCoupon.freeShipping
+                              ? 'Free Shipping'
+                              : `-Ksh ${appliedCoupon.discountAmount.toLocaleString()}`})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppliedCoupon(null);
+                            setCoupon('');
+                            setCouponError(null);
+                          }}
+                          className="p-1 text-[#5F5A54] hover:text-[#B94A48]"
+                          aria-label="Remove coupon"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex">
+                        <input
+                          type="text"
+                          placeholder="Coupon Code"
+                          value={coupon}
+                          onChange={(e) => {
+                            setCoupon(e.target.value.toUpperCase());
+                            if (couponError) setCouponError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void validateAndApplyCoupon(coupon);
+                            }
+                          }}
+                          className="flex-1 h-[44px] px-3 border border-[#E5E7EB] border-r-0 rounded-l-[10px] outline-none focus:border-[#3A2418] transition-colors text-[13px] text-[#3A2418] dark:text-[#3A2418] placeholder:text-[#8B857D] caret-[#3A2418] uppercase"
+                        />
+                        <button
+                          type="button"
+                          disabled={isValidatingCoupon || !coupon.trim()}
+                          onClick={() => void validateAndApplyCoupon(coupon)}
+                          className="h-[44px] px-4 bg-[#3A2418] text-white font-bold text-[13px] rounded-r-[10px] hover:bg-[#3A2418]/90 transition-colors shrink-0 disabled:opacity-60"
+                        >
+                          {isValidatingCoupon ? '...' : 'Apply'}
+                        </button>
+                      </div>
+                    )}
+                    {couponError && (
+                      <p className="text-xs text-[#B94A48] font-medium mt-1.5">{couponError}</p>
+                    )}
                   </div>
                 )}
 
                 <div className="space-y-3 mb-6 border-t border-[#E5E7EB] pt-6">
                   <div className="flex justify-between items-center text-[14px]">
                     <span className="text-[#6B7280]">Subtotal</span>
-                    <span className="text-[slate-900] font-bold">Ksh {effectiveSubtotal.toLocaleString()}</span>
+                    <span className="text-[#3A2418] font-bold tabular-nums">Ksh {effectiveSubtotal.toLocaleString()}</span>
                   </div>
+                  {effectiveDiscount > 0 && (
+                    <div className="flex justify-between items-center text-[14px]">
+                      <span className="text-[#C65A28] font-medium">Discount</span>
+                      <span className="text-[#C65A28] font-bold tabular-nums">-Ksh {effectiveDiscount.toLocaleString()}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between items-center text-[14px]">
                     <span className="text-[#6B7280]">Delivery</span>
-                    <span className={effectiveDeliveryFee > 0 ? "text-[slate-900] font-bold" : "text-[#C65A28] font-bold"}>
+                    <span className={effectiveDeliveryFee > 0 ? "text-[#3A2418] font-bold tabular-nums" : "text-[#C65A28] font-bold"}>
                       {effectiveDeliveryFee > 0 ? `Ksh ${effectiveDeliveryFee.toLocaleString()}` : "FREE"}
                     </span>
                   </div>
                   <div className="flex justify-between items-center text-[14px]">
                     <span className="text-[#6B7280]">VAT</span>
-                    <span className="text-[slate-900] font-bold">Included</span>
+                    <span className="text-[#3A2418] font-bold">Included</span>
                   </div>
                 </div>
 
                 <div className="border-t border-[#E5E7EB] pt-5 mb-6">
                   <div className="flex justify-between items-end">
-                    <span className="text-[slate-900] font-bold text-[18px]">Total</span>
-                    <span className="text-[#C65A28] font-black text-[28px] leading-none">Ksh {effectiveTotal.toLocaleString()}</span>
+                    <span className="text-[#3A2418] font-bold text-[18px]">Total</span>
+                    <span className="text-[#C65A28] font-black text-[28px] leading-none tabular-nums">Ksh {effectiveTotal.toLocaleString()}</span>
                   </div>
                 </div>
 

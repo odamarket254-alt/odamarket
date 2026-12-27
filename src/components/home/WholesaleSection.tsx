@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../../lib/supabase';
-import { Package, ArrowRight, Star, ShoppingCart, Heart, Eye } from 'lucide-react';
+import { Package, ArrowRight, ChevronLeft, ChevronRight, Star, ShoppingCart, Heart, Eye } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Link } from 'react-router-dom';
 import { OptimizedImage } from '../ui/OptimizedImage';
 import { useCartStore } from '../../store/useCartStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useWishlistStore } from '../../store/useWishlistStore';
+import { useHorizontalScroll } from '../../hooks/useHorizontalScroll';
 import { notify } from '../../lib/notify';
 import { logClientDeveloperError } from '../../lib/errorHandling';
 import { useTranslation } from '../../context/LanguageContext';
@@ -19,6 +20,15 @@ export const WholesaleSection = ({ products: initialProducts }: WholesaleSection
   const { t, language } = useTranslation();
   const [products, setProducts] = useState<any[]>(initialProducts || []);
   const [isLoading, setIsLoading] = useState(!initialProducts);
+  const {
+    scrollRef,
+    canScrollLeft,
+    canScrollRight,
+    isDragging,
+    scrollLeft,
+    scrollRight,
+    containerHandlers,
+  } = useHorizontalScroll(products.length);
 
   const fetchWholesaleProducts = async () => {
     try {
@@ -78,15 +88,45 @@ export const WholesaleSection = ({ products: initialProducts }: WholesaleSection
           </Link>
         </div>
         {/* Horizontal Carousel (All Devices) */}
-        <div className="flex overflow-x-auto pb-6 -mx-4 px-4 md:mx-0 md:px-0 snap-x snap-mandatory gap-3 sm:gap-4 lg:gap-6 scrollbar-hide [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
-          {products.map(product => (
-            <div 
-              key={product.id} 
-              className="snap-start shrink-0 w-[calc(50vw-22px)] sm:w-[260px] lg:w-[280px]"
+        <div className="relative group">
+          {canScrollLeft && (
+            <button
+              type="button"
+              onClick={scrollLeft}
+              aria-label="Scroll wholesale products left"
+              className="hidden md:flex absolute -left-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-white border border-[#E5E7EB] shadow-md items-center justify-center text-[#3A2418] hover:text-[#C65A28] hover:border-[#C65A28] transition-all"
             >
-              <WholesaleProductCard product={product} />
-            </div>
-          ))}
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+          )}
+          {canScrollRight && (
+            <button
+              type="button"
+              onClick={scrollRight}
+              aria-label="Scroll wholesale products right"
+              className="hidden md:flex absolute -right-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-white border border-[#E5E7EB] shadow-md items-center justify-center text-[#3A2418] hover:text-[#C65A28] hover:border-[#C65A28] transition-all"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          )}
+          <div
+            ref={scrollRef}
+            {...containerHandlers}
+            className={cn(
+              "flex items-stretch overflow-x-auto pb-2 -mx-4 px-4 md:mx-0 md:px-0 snap-x snap-mandatory md:snap-none gap-3 md:gap-4 scrollbar-hide [&::-webkit-scrollbar]:hidden select-none",
+              isDragging ? "cursor-grabbing" : "cursor-grab"
+            )}
+            style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+          >
+            {products.map(product => (
+              <div 
+                key={product.id} 
+                className="snap-start shrink-0 w-[165px] sm:w-[185px] md:w-[195px] lg:w-[205px]"
+              >
+                <WholesaleProductCard product={product} />
+              </div>
+            ))}
+          </div>
         </div>
         
         {/* Mobile View All Link */}
@@ -118,7 +158,7 @@ const WholesaleProductCard = ({ product }: { product: any }) => {
       id: product.id,
       name: product.name,
       price: product.wholesale_price || product.price || 0,
-      image_url: product.image_url || "https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&q=80",
+      image_url: product.image_url || "",
       seller_id: product.seller_id,
     }, product.wholesale_min_qty || 1);
     notify.success("Added bulk to cart");
@@ -142,22 +182,22 @@ const WholesaleProductCard = ({ product }: { product: any }) => {
 
   return (
     <div 
-      className="group relative bg-[#FFFDF8] border border-[#E8DCC9] rounded-[20px] sm:rounded-2xl overflow-hidden transition-all duration-300 hover:-translate-y-1 hover:shadow-xl hover:border-transparent flex flex-col h-full"
+      className="group relative bg-white border border-[#E5E7EB] rounded-xl overflow-hidden shadow-[0_1px_4px_rgba(0,0,0,0.03)] hover:shadow-md hover:border-[#D1D5DB] transition-all flex flex-col w-full h-full"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >
-      <div className="absolute top-3 left-3 z-20">
-        <span className="bg-[#B94A48] text-white text-[10px] font-bold px-2 py-1 rounded shadow-sm tracking-wider uppercase">
+      <div className="absolute top-0 left-0 z-20">
+        <span className="inline-block bg-[#B94A48] text-white text-[10px] md:text-[11px] font-bold px-2.5 py-1 rounded-br-xl tracking-wide uppercase">
           Wholesale
         </span>
       </div>
 
-      <div className="relative bg-[#FAF5EC] overflow-hidden flex items-center justify-center p-4 sm:p-6 w-full aspect-[4/3]">
+      <div className="relative bg-white overflow-hidden flex items-center justify-center p-2.5 w-full h-[150px] sm:h-[165px] shrink-0">
         <OptimizedImage 
-          src={product.image_url || "https://images.unsplash.com/photo-1542838132-92c53300491e?w=400&q=80"} 
+          src={product.image_url || ""} 
           alt={product.name} 
-          imgClassName="w-full h-full object-contain mix-blend-multiply transform group-hover:scale-110 transition-transform duration-500" 
-          className="w-full h-full" 
+          imgClassName="w-full h-full object-contain transform group-hover:scale-105 transition-transform duration-300" 
+          className="w-full h-full bg-white" 
           imageType="product"
         />
         

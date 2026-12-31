@@ -351,11 +351,44 @@ html, body {
   transform-origin: center center;
 }
 
+/* Happy New Year 2027 Celebration Ambient Effects (Compositor-Only) */
+@keyframes oda-ny-year-shimmer {
+  0%, 100% {
+    transform: scale(1);
+    filter: drop-shadow(0 8px 30px rgba(217, 166, 46, 0.42));
+  }
+  50% {
+    transform: scale(1.025);
+    filter: drop-shadow(0 12px 44px rgba(255, 140, 66, 0.65));
+  }
+}
+
+@keyframes oda-ny-sparkle-twinkle {
+  0%, 100% {
+    opacity: 0.15;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.35);
+  }
+}
+
+.oda-ny-year-glow {
+  animation: oda-ny-year-shimmer 2.8s ease-in-out infinite;
+}
+
+.oda-ny-sparkle {
+  animation: oda-ny-sparkle-twinkle 1.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-printer-hum,
   .animate-roller-spin,
   .animate-cutter-slice,
-  .animate-paid-stamp {
+  .animate-paid-stamp,
+  .oda-ny-year-glow,
+  .oda-ny-sparkle {
     animation: none !important;
     transform: none !important;
     opacity: 1 !important;

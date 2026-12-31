@@ -1,5 +1,6 @@
 import React from 'react';
 import { DynamicHomepage } from '../components/home/DynamicHomepage';
+import { NewYearCelebrationOverlay } from '../components/home/NewYearCelebrationOverlay';
 import { useSeoMeta } from '../lib/seo';
 import { DEFAULT_SOCIAL_IMAGE, SITE_NAME, SITE_URL } from '../lib/seoConfig';
 
@@ -43,6 +44,7 @@ export default function HomePage() {
 
   return (
     <div className="bg-[#FAF5EC] min-h-screen relative overflow-x-hidden">
+      <NewYearCelebrationOverlay />
       <DynamicHomepage />
     </div>
   );

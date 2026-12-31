@@ -23,59 +23,35 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        manifest: false,
         includeAssets: [
-          'favicon.ico',
-          'favicon.png',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
           'images/oda-logo.png.jpeg',
           'images/oda-logo-email.png',
           'images/oda-logo.svg',
-          'manifest.webmanifest',
         ],
-        manifest: {
-          id: '/',
-          name: 'ODA Market',
-          short_name: 'ODA Market',
-          description: 'Your Premium Online Supermarket in Kenya. Fresh groceries, farm-to-table quality, and daily essentials delivered to your doorstep.',
-          theme_color: '#C65A28',
-          background_color: '#FAF5EC',
-          display: 'standalone',
-          orientation: 'portrait-primary',
-          start_url: '/',
-          scope: '/',
-          lang: 'en',
-          dir: 'ltr',
-          categories: ['shopping', 'food', 'lifestyle'],
-          icons: [
-            {
-              src: '/pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
-          ],
-        },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2}', 'pwa-*.png', 'favicon.png', 'apple-touch-icon.png'],
+          globPatterns: ['**/*.{js,css,ico,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           runtimeCaching: [
+            // 0. Always prefer fresh HTML for page navigations so hashed JS/CSS chunks never go stale
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'html-navigation-cache',
+                networkTimeoutSeconds: 5,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             // 1. Explicitly NetworkOnly for Supabase, API, and PayHero (never cache private data, payments, or auth)
             {
               urlPattern: /^https:\/\/.*\.supabase\.co\/.*/i,
@@ -137,7 +113,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

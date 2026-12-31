@@ -31,7 +31,9 @@
               }, 10);
               return fakeWs;
             }
-            return new NativeWebSocket(url, protocols);
+            return arguments.length >= 2 && protocols !== undefined
+              ? new NativeWebSocket(url, protocols)
+              : new NativeWebSocket(url);
           };
           window.WebSocket.prototype = NativeWebSocket.prototype;
           window.WebSocket.CONNECTING = 0;
@@ -121,6 +123,69 @@
   <body>
     <div id="root"></div>
 
+    <script>
+      (function() {
+        var recoverKey = 'oda_sw_boot_recover_v1';
+        function attemptCacheRecovery() {
+          try {
+            var last = Number(window.sessionStorage.getItem(recoverKey) || '0');
+            if (last && Date.now() - last < 30000) return false;
+            window.sessionStorage.setItem(recoverKey, String(Date.now()));
+          } catch (e) {}
+
+          var tasks = [];
+          if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+            tasks.push(
+              navigator.serviceWorker.getRegistrations().then(function(regs) {
+                return Promise.all(regs.map(function(r) { return r.unregister(); }));
+              }).catch(function() {})
+            );
+          }
+          if ('caches' in window && window.caches.keys) {
+            tasks.push(
+              window.caches.keys().then(function(names) {
+                return Promise.all(names.map(function(n) { return window.caches.delete(n); }));
+              }).catch(function() {})
+            );
+          }
+          Promise.all(tasks).finally(function() {
+            window.location.reload();
+          });
+          return true;
+        }
+
+        function showBootFallback() {
+          var root = document.getElementById('root');
+          if (!root || window.__ODA_MOUNTED__ || root.children.length > 0) return;
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#FAF5EC;color:#3A2418;font-family:Inter,system-ui,sans-serif;padding:24px;text-align:center;">' +
+              '<div style="max-width:420px;background:#FFFDF8;border:1px solid #E8DCC9;border-radius:16px;padding:28px;box-shadow:0 8px 30px rgba(58,36,24,0.08);">' +
+                '<h2 style="margin:0 0 8px;font-size:20px;font-weight:700;color:#C65A28;">ODA Market</h2>' +
+                '<p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#5F5A54;">We updated the store while your page was loading. Click below to refresh and continue shopping.</p>' +
+                '<button onclick="window.location.reload()" style="background:#C65A28;color:#fff;border:0;border-radius:999px;padding:10px 22px;font-weight:600;font-size:14px;cursor:pointer;">Refresh Store</button>' +
+              '</div>' +
+            '</div>';
+        }
+
+        window.addEventListener('error', function(event) {
+          var target = event && event.target;
+          if (target && target.tagName === 'SCRIPT' && !window.__ODA_MOUNTED__) {
+            if (!attemptCacheRecovery()) showBootFallback();
+          }
+        }, true);
+
+        window.addEventListener('load', function() {
+          setTimeout(function() {
+            if (!window.__ODA_MOUNTED__) {
+              var root = document.getElementById('root');
+              if (root && root.children.length === 0) {
+                if (!attemptCacheRecovery()) showBootFallback();
+              }
+            }
+          }, 4500);
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

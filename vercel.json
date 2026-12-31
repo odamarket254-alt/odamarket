@@ -1,5 +1,33 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "headers": [
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/index.html",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
     {
       "source": "/(sw.js|firebase-messaging-sw.js)",
       "headers": [
@@ -49,11 +77,22 @@
       ]
     }
   ],
-  "routes": [
-    { "src": "/sitemap\\.xml", "dest": "/api?__seo_route=sitemap" },
-    { "src": "/robots\\.txt", "dest": "/api?__seo_route=robots" },
-    { "src": "/api/(.*)", "dest": "/api" },
-    { "handle": "filesystem" },
-    { "src": "/(.*)", "dest": "/index.html" }
+  "rewrites": [
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api?__seo_route=sitemap"
+    },
+    {
+      "source": "/robots.txt",
+      "destination": "/api?__seo_route=robots"
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": "/api"
+    },
+    {
+      "source": "/((?!api/|assets/|images/|textures/|.*\\.(?:js|mjs|css|map|png|jpg|jpeg|webp|avif|gif|svg|ico|woff|woff2|ttf|json|webmanifest|xml|txt)$).*)",
+      "destination": "/index.html"
+    }
   ]
 }

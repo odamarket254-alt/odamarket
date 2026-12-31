@@ -403,6 +403,7 @@ export const NewYearCelebrationOverlay: React.FC = () => {
             }`}
             style={{
               fontSize: "clamp(4.75rem, 17vw, 10.75rem)",
+              color: "#FFD166",
               background:
                 "linear-gradient(180deg, #FFFDF8 0%, #FFE4A0 42%, #D9A62E 76%, #C65A28 100%)",
               WebkitBackgroundClip: "text",

@@ -7,14 +7,39 @@ const env = (typeof import.meta !== 'undefined' && (import.meta as any)?.env)
   ? (import.meta as any).env
   : (typeof process !== 'undefined' && process.env ? process.env : {}) as any;
 
-const supabaseUrl =
-  (env.VITE_SUPABASE_URL || env.SUPABASE_URL || "https://placeholder-project.supabase.co").trim().replace(/^["']|["']$/g, '');
-const supabaseAnonKey =
-  (env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY || "placeholder-anon-key").trim().replace(/^["']|["']$/g, '');
+const PLACEHOLDER_URL = "https://placeholder-project.supabase.co";
+const PLACEHOLDER_KEY = "placeholder-anon-key";
 
-if (!env.VITE_SUPABASE_URL && !env.SUPABASE_URL) {
+function normalizeEnvValue(val: unknown): string {
+  if (typeof val !== "string") return "";
+  const trimmed = val.trim().replace(/^["']|["']$/g, "").trim();
+  if (!trimmed || trimmed === "undefined" || trimmed === "null") return "";
+  return trimmed;
+}
+
+function resolveSafeSupabaseUrl(raw: string): string {
+  if (!raw) return PLACEHOLDER_URL;
+  const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall back safely so module import never throws a blank page error
+  }
+  return PLACEHOLDER_URL;
+}
+
+const rawSupabaseUrl = normalizeEnvValue(env.VITE_SUPABASE_URL) || normalizeEnvValue(env.SUPABASE_URL);
+const rawSupabaseAnonKey = normalizeEnvValue(env.VITE_SUPABASE_ANON_KEY) || normalizeEnvValue(env.SUPABASE_ANON_KEY);
+
+const supabaseUrl = resolveSafeSupabaseUrl(rawSupabaseUrl);
+const supabaseAnonKey = rawSupabaseAnonKey || PLACEHOLDER_KEY;
+
+if (supabaseUrl === PLACEHOLDER_URL || supabaseAnonKey === PLACEHOLDER_KEY) {
   console.warn(
-    "VITE_SUPABASE_URL is missing. Please add it to your environment variables for real database access.",
+    "VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY is missing or invalid. Please check your environment variables.",
   );
 }
 

@@ -699,50 +699,50 @@ export async function injectSeoIntoHtml(htmlTemplate: string, requestUrl: string
   const escapedOgType = escapeHtml(meta.ogType);
   const escapedOgImage = escapeHtml(meta.ogImage);
 
-  html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapedTitle}</title>`);
+  html = html.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapedTitle}</title>`);
   html = html.replace(
     /<meta\s+name=["']description["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta name="description" content="${escapedDescription}" />`
+    () => `<meta name="description" content="${escapedDescription}" />`
   );
   html = html.replace(
     /<link\s+rel=["']canonical["']\s+href=["'][^"']*["']\s*\/?>/i,
-    `<link rel="canonical" href="${escapedCanonical}" />`
+    () => `<link rel="canonical" href="${escapedCanonical}" />`
   );
   html = html.replace(
     /<meta\s+name=["']robots["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta name="robots" content="${escapedRobots}" />`
+    () => `<meta name="robots" content="${escapedRobots}" />`
   );
   html = html.replace(
     /<meta\s+property=["']og:type["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta property="og:type" content="${escapedOgType}" />`
+    () => `<meta property="og:type" content="${escapedOgType}" />`
   );
   html = html.replace(
     /<meta\s+property=["']og:url["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta property="og:url" content="${escapedCanonical}" />`
+    () => `<meta property="og:url" content="${escapedCanonical}" />`
   );
   html = html.replace(
     /<meta\s+property=["']og:title["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta property="og:title" content="${escapedTitle}" />`
+    () => `<meta property="og:title" content="${escapedTitle}" />`
   );
   html = html.replace(
     /<meta\s+property=["']og:description["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta property="og:description" content="${escapedDescription}" />`
+    () => `<meta property="og:description" content="${escapedDescription}" />`
   );
   html = html.replace(
     /<meta\s+property=["']og:image["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta property="og:image" content="${escapedOgImage}" />`
+    () => `<meta property="og:image" content="${escapedOgImage}" />`
   );
   html = html.replace(
     /<meta\s+name=["']twitter:title["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta name="twitter:title" content="${escapedTitle}" />`
+    () => `<meta name="twitter:title" content="${escapedTitle}" />`
   );
   html = html.replace(
     /<meta\s+name=["']twitter:description["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta name="twitter:description" content="${escapedDescription}" />`
+    () => `<meta name="twitter:description" content="${escapedDescription}" />`
   );
   html = html.replace(
     /<meta\s+name=["']twitter:image["']\s+content=["'][^"']*["']\s*\/?>/i,
-    `<meta name="twitter:image" content="${escapedOgImage}" />`
+    () => `<meta name="twitter:image" content="${escapedOgImage}" />`
   );
 
   // Replace static JSON-LD script(s) cleanly with route-specific structured data
@@ -751,9 +751,9 @@ export async function injectSeoIntoHtml(htmlTemplate: string, requestUrl: string
     .join('\n    ');
 
   if (/<script\s+type=["']application\/ld\+json["'][\s\S]*?<\/script>/i.test(html)) {
-    html = html.replace(/<script\s+type=["']application\/ld\+json["'][\s\S]*?<\/script>/i, jsonLdTags);
+    html = html.replace(/<script\s+type=["']application\/ld\+json["'][\s\S]*?<\/script>/i, () => jsonLdTags);
   } else if (jsonLdTags) {
-    html = html.replace('</head>', `    ${jsonLdTags}\n  </head>`);
+    html = html.replace('</head>', () => `    ${jsonLdTags}\n  </head>`);
   }
 
   return { html, robots: meta.robots };

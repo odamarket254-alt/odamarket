@@ -56,10 +56,16 @@ const handleAuthError = (event: any) => {
 window.addEventListener("unhandledrejection", handleAuthError, true);
 window.addEventListener("error", handleAuthError, true);
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
-      <App />
-    </ThemeProvider>
-  </StrictMode>,
-);
+const rootElement = document.getElementById("root")!;
+try {
+  createRoot(rootElement).render(
+    <StrictMode>
+      <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+        <App />
+      </ThemeProvider>
+    </StrictMode>,
+  );
+  (window as any).__ODA_MOUNTED__ = true;
+} catch (err) {
+  console.error("[ODA Boot] Failed to mount application:", err);
+}

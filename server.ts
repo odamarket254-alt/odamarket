@@ -86,7 +86,7 @@ function getGCS() {
 async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: "50mb" })); // Increase limit for file uploads
 
@@ -288,9 +288,20 @@ async function startServer() {
   } else {
     // Production frontend serving (index: false lets '*' inject dynamic SEO head tags on '/')
     const distPath = path.join(process.cwd(), "dist");
+    app.use("/assets", express.static(path.join(distPath, "assets"), {
+      maxAge: "1y",
+      immutable: true,
+    }));
     app.use(express.static(distPath, { index: false }));
     app.get("*", async (req, res, next) => {
       if (req.originalUrl.startsWith("/api")) return next();
+      const reqPath = (req.originalUrl || "/").split("?")[0];
+      if (
+        reqPath.startsWith("/assets/") ||
+        /\.(?:js|mjs|css|map|png|jpg|jpeg|webp|avif|gif|svg|ico|woff|woff2|ttf|json|webmanifest)$/i.test(reqPath)
+      ) {
+        return res.status(404).type("text/plain").send("Not found");
+      }
       try {
         const fs = await import("fs/promises");
         const template = await fs.readFile(path.join(distPath, "index.html"), "utf-8");
@@ -298,8 +309,10 @@ async function startServer() {
         if (robots.includes("noindex")) {
           res.setHeader("X-Robots-Tag", robots);
         }
+        res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
         res.status(200).set({ "Content-Type": "text/html; charset=utf-8" }).end(html);
       } catch {
+        res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
         res.sendFile(path.join(distPath, "index.html"));
       }
     });

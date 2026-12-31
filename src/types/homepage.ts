@@ -91,6 +91,15 @@ export interface HomepageBanner {
   is_active: boolean;
   desktop_image_url: string;
   mobile_image_url: string | null;
+  text_theme?: 'auto' | 'light' | 'dark';
+  display_mode?: 'promo_card' | 'image_only';
+  banner_preset?:
+    | 'full_hero'
+    | 'standard_hero'
+    | 'announcement_bar'
+    | 'in_content'
+    | 'sidebar_square'
+    | 'wide_strip';
   created_at: string;
   updated_at: string;
 }

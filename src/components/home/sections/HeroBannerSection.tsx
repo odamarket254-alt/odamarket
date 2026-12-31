@@ -82,31 +82,28 @@ export const HeroBannerSection = ({ section }: HeroBannerSectionProps) => {
 
   if (displayBanners.length === 0) return null;
 
+  const firstBanner = displayBanners[0];
+  const heroPreset = firstBanner?.banner_preset === 'full_hero' ? 'full_hero' : 'standard_hero';
+  const hasSeparateMobileImage = Boolean(firstBanner?.mobile_image_url && firstBanner?.desktop_image_url);
+  const heroRatioClass =
+    heroPreset === 'full_hero'
+      ? hasSeparateMobileImage
+        ? 'aspect-[2/3] md:aspect-[16/9]'
+        : 'aspect-[16/9]'
+      : hasSeparateMobileImage
+        ? 'aspect-[3/4] md:aspect-[16/5]'
+        : 'aspect-[16/7] sm:aspect-[16/6] md:aspect-[16/5]';
+
   return (
     <section className="w-full flex justify-center py-3 md:py-7">
       <div 
         className={cn(
           "relative w-[calc(100%-24px)] md:w-[calc(100%-64px)] max-w-[1280px] rounded-[18px] md:rounded-[24px] overflow-hidden group shadow-sm bg-gray-100",
-          !(displayBanners[0]?.desktop_image_url || displayBanners[0]?.mobile_image_url) && "h-[250px] md:h-[340px] lg:h-[370px]"
+          heroRatioClass
         )}
         onMouseEnter={() => setIsPaused(true)}
         onMouseLeave={() => setIsPaused(false)}
       >
-        {/* Invisible spacer to maintain natural height based on the first slide's image */}
-        {(displayBanners[0]?.desktop_image_url || displayBanners[0]?.mobile_image_url) && (
-          <div className="w-full invisible pointer-events-none select-none">
-            <picture>
-              {displayBanners[0]?.mobile_image_url && displayBanners[0]?.desktop_image_url && (
-                <source media="(max-width: 767px)" srcSet={displayBanners[0].mobile_image_url} />
-              )}
-              <img 
-                src={displayBanners[0]?.desktop_image_url || displayBanners[0]?.mobile_image_url || ""} 
-                alt="spacer" 
-                className="w-full h-auto block" 
-              />
-            </picture>
-          </div>
-        )}
 
         {displayBanners.map((banner, index) => {
           const isActive = index === currentIndex;

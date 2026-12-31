@@ -39,10 +39,10 @@ import { useCartStore } from "../../store/useCartStore";
 import { OfflineIndicator } from "../pwa/OfflineIndicator";
 
 const fallbackCategories = [
-  { name: 'Groceries', items: ['Fresh Produce', 'Bakery', 'Dairy', 'Frozen Foods'] },
-  { name: 'Electronics', items: ['Phones', 'Computers', 'Smart Home', 'Accessories'] },
-  { name: 'Fashion', items: ['Men', 'Women', 'Shoes', 'Watches'] },
-  { name: 'Home & Living', items: ['Furniture', 'Kitchen', 'Cleaning', 'Decor'] }
+  { name: 'Beauty', items: [] },
+  { name: 'Groceries', items: ['Fresh Produce', 'Bakery & Bread', 'Dairy & Eggs', 'Pantry & Dry Goods'] },
+  { name: 'Beverages', items: [] },
+  { name: 'Electronics', items: [] }
 ];
 
 export default function RootLayout() {

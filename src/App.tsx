@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { Toaster } from "./components/ui/Sonner";
 import { useEffect, Suspense, lazy, type ComponentType, type LazyExoticComponent } from "react";
+import { applySeoMeta } from "./lib/seo";
+import { buildCanonicalUrl, isPrivateOrExcludedPath, SITE_NAME } from "./lib/seoConfig";
 import { supabase } from "./lib/supabase";
 import { useAuthStore, loadStoredPendingOtpChallenge } from "./store/useAuthStore";
 import { Loader2 } from "lucide-react";
@@ -146,6 +148,22 @@ function LoadingFallback() {
       <Logo className="w-[140px] md:w-[160px] animate-pulse" />
     </div>
   );
+}
+
+function RouteSeoGuard() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (isPrivateOrExcludedPath(pathname)) {
+      applySeoMeta({
+        title: `${SITE_NAME} | Online Supermarket Kenya`,
+        description: "ODA Market Kenya online customer portal and checkout.",
+        canonical: buildCanonicalUrl(pathname),
+        robots: "noindex, nofollow",
+        schemas: [],
+      });
+    }
+  }, [pathname]);
+  return null;
 }
 
 export default function App() {
@@ -385,6 +403,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <LanguageProvider>
         <BrowserRouter>
+          <RouteSeoGuard />
           <ErrorBoundary>
         <Suspense fallback={<LoadingFallback />}>
           <Routes>

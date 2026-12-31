@@ -15,6 +15,7 @@ import {
   Upload,
 } from 'lucide-react';
 import AdminBannersManager from './AdminBannersManager';
+import { BannerLivePreview } from '../../components/admin/BannerLivePreview';
 import { notify as toast } from '../../lib/notify';
 import { supabase } from '../../lib/supabase';
 import { adminApi } from '../../lib/adminApi';
@@ -33,15 +34,14 @@ export default function AdminMarketingPage() {
   const [form, setForm] = useState({
     title: '',
     description: '',
-    campaign_type: 'announcement',
-    status: 'active',
+    campaign_type: 'banner',
+    is_active: true,
+    is_archived: false,
     target_segment: 'all',
-    headline: '',
-    body_text: '',
-    cta_label: 'Shop Now',
-    cta_url: '/products',
+    cta_text: 'Shop Now',
+    cta_link: '/products',
     image_url: '',
-    badge_text: 'PROMO',
+    badge_text: 'CAMPAIGN',
     starts_at: '',
     ends_at: '',
   });
@@ -81,13 +81,12 @@ export default function AdminMarketingPage() {
     setForm({
       title: '',
       description: '',
-      campaign_type: 'announcement',
-      status: 'active',
+      campaign_type: 'banner',
+      is_active: true,
+      is_archived: false,
       target_segment: 'all',
-      headline: '',
-      body_text: '',
-      cta_label: 'Shop Now',
-      cta_url: '/products',
+      cta_text: 'Shop Now',
+      cta_link: '/products',
       image_url: '',
       badge_text: 'LIMITED OFFER',
       starts_at: '',
@@ -100,14 +99,13 @@ export default function AdminMarketingPage() {
     setEditing(c);
     setForm({
       title: c.title || '',
-      description: c.description || '',
-      campaign_type: c.campaign_type || 'announcement',
-      status: c.status || 'draft',
+      description: c.description || c.body_text || '',
+      campaign_type: c.campaign_type || 'banner',
+      is_active: c.is_active !== false,
+      is_archived: Boolean(c.is_archived),
       target_segment: c.target_segment || 'all',
-      headline: c.headline || '',
-      body_text: c.body_text || '',
-      cta_label: c.cta_label || '',
-      cta_url: c.cta_url || '',
+      cta_text: c.cta_text || c.cta_label || 'Shop Now',
+      cta_link: c.cta_link || c.cta_url || '/products',
       image_url: c.image_url || '',
       badge_text: c.badge_text || '',
       starts_at: c.starts_at ? new Date(c.starts_at).toISOString().slice(0, 16) : '',
@@ -142,7 +140,16 @@ export default function AdminMarketingPage() {
     setSaving(true);
     try {
       const payload = {
-        ...form,
+        title: form.title,
+        description: form.description,
+        campaign_type: form.campaign_type,
+        target_segment: form.target_segment,
+        cta_text: form.cta_text,
+        cta_link: form.cta_link,
+        image_url: form.image_url || null,
+        badge_text: form.badge_text || null,
+        is_active: form.is_active,
+        is_archived: form.is_archived,
         starts_at: form.starts_at ? new Date(form.starts_at).toISOString() : null,
         ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null,
       };
@@ -162,10 +169,16 @@ export default function AdminMarketingPage() {
     }
   };
 
-  const handleQuickStatus = async (c: any, status: string) => {
+  const handleQuickStatus = async (c: any, nextState: 'active' | 'paused' | 'archived') => {
     try {
-      await adminApi.patch(`/marketing/campaigns/${c.id}`, { status });
-      toast.success(`Campaign marked as ${status}.`);
+      const patch =
+        nextState === 'active'
+          ? { is_active: true, is_archived: false }
+          : nextState === 'archived'
+            ? { is_active: false, is_archived: true }
+            : { is_active: false };
+      await adminApi.patch(`/marketing/campaigns/${c.id}`, patch);
+      toast.success(`Campaign marked as ${nextState}.`);
       await fetchCampaigns();
     } catch (err: any) {
       toast.error(err?.message || 'Unable to update campaign.');
@@ -254,12 +267,20 @@ export default function AdminMarketingPage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {campaigns.map((c) => (
+              {campaigns.map((c) => {
+                const isLive = c.is_active !== false && !c.is_archived;
+                const statusLabel = c.is_archived ? 'archived' : isLive ? 'active' : 'paused';
+                return (
                 <div
                   key={c.id}
                   className="bg-[#FFFDF8] rounded-2xl border border-[#E8DCC9] p-5 shadow-sm flex flex-col justify-between gap-4"
                 >
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
+                    {c.image_url && (
+                      <div className="w-full h-24 rounded-xl overflow-hidden border border-[#E8DCC9]">
+                        <img src={c.image_url} alt={c.title} className="w-full h-full object-cover object-center" />
+                      </div>
+                    )}
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <div className="flex items-center gap-2 text-xs text-[#5F5A54] uppercase font-semibold">
@@ -271,19 +292,18 @@ export default function AdminMarketingPage() {
                       </div>
                       <span
                         className={`text-xs font-bold uppercase ${
-                          c.status === 'active'
+                          statusLabel === 'active'
                             ? 'text-emerald-700'
-                            : c.status === 'scheduled'
+                            : statusLabel === 'paused'
                             ? 'text-amber-700'
                             : 'text-[#8B857D]'
                         }`}
                       >
-                        {c.status}
+                        {statusLabel}
                       </span>
                     </div>
-                    {c.headline && <p className="text-sm font-medium text-[#3A2418]">{c.headline}</p>}
-                    {(c.body_text || c.description) && (
-                      <p className="text-xs text-[#5F5A54] line-clamp-2">{c.body_text || c.description}</p>
+                    {(c.description || c.body_text) && (
+                      <p className="text-xs text-[#5F5A54] line-clamp-2">{c.description || c.body_text}</p>
                     )}
 
                     <div className="grid grid-cols-4 gap-2 pt-2 border-t border-[#E8DCC9] text-center tabular-nums">
@@ -314,7 +334,7 @@ export default function AdminMarketingPage() {
                         {c.ends_at ? `Ends ${new Date(c.ends_at).toLocaleDateString()}` : 'No expiry'}
                       </span>
                       <div className="flex items-center gap-1.5">
-                        {c.status !== 'active' ? (
+                        {!isLive ? (
                           <button
                             onClick={() => void handleQuickStatus(c, 'active')}
                             className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold"
@@ -354,7 +374,8 @@ export default function AdminMarketingPage() {
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -374,6 +395,28 @@ export default function AdminMarketingPage() {
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <BannerLivePreview
+              placement={
+                form.campaign_type === 'announcement'
+                  ? 'announcement_bar'
+                  : form.campaign_type === 'popup'
+                    ? 'popup'
+                    : 'promotional_banner'
+              }
+              preset={
+                form.campaign_type === 'announcement'
+                  ? 'announcement_bar'
+                  : form.campaign_type === 'popup'
+                    ? 'sidebar_square'
+                    : 'in_content'
+              }
+              title={form.title}
+              subtitle={form.description}
+              badge={form.badge_text}
+              buttonText={form.cta_text}
+              desktopImageUrl={form.image_url}
+              statusNote="Not live on homepage until you save or launch."
+            />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
               <div className="sm:col-span-2">
                 <label className="block font-medium text-[#5F5A54] mb-1">Campaign Title *</label>
@@ -391,9 +434,9 @@ export default function AdminMarketingPage() {
                   onChange={(e) => setForm({ ...form, campaign_type: e.target.value })}
                   className="w-full px-3 py-2 bg-[#FAF5EC] border border-[#E8DCC9] rounded-lg"
                 >
-                  <option value="announcement">Announcement Strip</option>
-                  <option value="banner">Hero / Promo Banner</option>
-                  <option value="flyer">Promotional Flyer</option>
+                  <option value="banner">Campaign Banner (Mid-Page)</option>
+                  <option value="flyer">Promotional Flyer (Mid-Page)</option>
+                  <option value="announcement">Announcement Strip (Top)</option>
                   <option value="popup">Storefront Popup</option>
                 </select>
               </div>
@@ -411,14 +454,6 @@ export default function AdminMarketingPage() {
                 </select>
               </div>
               <div>
-                <label className="block font-medium text-[#5F5A54] mb-1">Headline (Displayed Live)</label>
-                <input
-                  value={form.headline}
-                  onChange={(e) => setForm({ ...form, headline: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#FAF5EC] border border-[#E8DCC9] rounded-lg"
-                />
-              </div>
-              <div>
                 <label className="block font-medium text-[#5F5A54] mb-1">Badge Text</label>
                 <input
                   value={form.badge_text}
@@ -426,19 +461,30 @@ export default function AdminMarketingPage() {
                   className="w-full px-3 py-2 bg-[#FAF5EC] border border-[#E8DCC9] rounded-lg"
                 />
               </div>
+              <div className="flex items-end pb-1.5">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-sm font-medium text-[#3A2418]">
+                  <input
+                    type="checkbox"
+                    checked={form.is_active}
+                    onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
+                    className="rounded border-[#E8DCC9] text-[#C65A28] focus:ring-[#C65A28]"
+                  />
+                  Active on Storefront
+                </label>
+              </div>
               <div>
                 <label className="block font-medium text-[#5F5A54] mb-1">CTA Button Label</label>
                 <input
-                  value={form.cta_label}
-                  onChange={(e) => setForm({ ...form, cta_label: e.target.value })}
+                  value={form.cta_text}
+                  onChange={(e) => setForm({ ...form, cta_text: e.target.value })}
                   className="w-full px-3 py-2 bg-[#FAF5EC] border border-[#E8DCC9] rounded-lg"
                 />
               </div>
               <div>
                 <label className="block font-medium text-[#5F5A54] mb-1">CTA Link</label>
                 <input
-                  value={form.cta_url}
-                  onChange={(e) => setForm({ ...form, cta_url: e.target.value })}
+                  value={form.cta_link}
+                  onChange={(e) => setForm({ ...form, cta_link: e.target.value })}
                   className="w-full px-3 py-2 bg-[#FAF5EC] border border-[#E8DCC9] rounded-lg"
                 />
               </div>
@@ -461,7 +507,16 @@ export default function AdminMarketingPage() {
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block font-medium text-[#5F5A54] mb-1">Banner / Flyer Image URL</label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block font-medium text-[#5F5A54]">Banner / Flyer Image URL</label>
+                  <span className="text-[11px] font-medium text-[#C65A28]">
+                    {form.campaign_type === 'announcement'
+                      ? 'Top Bar: 1920×80–120 px (Desktop) · 375×60–100 px (Mobile)'
+                      : form.campaign_type === 'popup'
+                        ? 'Square Ad: 300×250 or 336×280 px (~6:5)'
+                        : 'In-Content: 1200×400 px (Desktop, 3:1) · 600×400 px (Mobile)'}
+                  </span>
+                </div>
                 <div className="flex gap-2">
                   <input
                     value={form.image_url}
@@ -481,11 +536,11 @@ export default function AdminMarketingPage() {
                 </div>
               </div>
               <div className="sm:col-span-2">
-                <label className="block font-medium text-[#5F5A54] mb-1">Promotional Message</label>
+                <label className="block font-medium text-[#5F5A54] mb-1">Promotional Message / Subtitle</label>
                 <textarea
                   rows={2}
-                  value={form.body_text}
-                  onChange={(e) => setForm({ ...form, body_text: e.target.value })}
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
                   className="w-full px-3 py-2 bg-[#FAF5EC] border border-[#E8DCC9] rounded-lg"
                 />
               </div>

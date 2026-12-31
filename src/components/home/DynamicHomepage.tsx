@@ -6,6 +6,8 @@ import { HomepageSection, SectionProduct } from '../../types/homepage';
 import { HeroBannerSection } from './sections/HeroBannerSection';
 import { ProductGridSection } from './sections/ProductGridSection';
 import { CategoryGridSection } from './sections/CategoryGridSection';
+import { PreFooterBannerSection } from './sections/PreFooterBannerSection';
+import { CampaignBannerSection } from './sections/CampaignBannerSection';
 import { WholesaleSection } from './WholesaleSection';
 import { CUSTOMER_MESSAGES, handleAppError, logClientDeveloperError } from '../../lib/errorHandling';
 import { useFlashSales } from '../../hooks/useFlashSales';
@@ -162,7 +164,7 @@ export const DynamicHomepage = () => {
 
   const wholesaleProducts = allProducts.filter(p => p.is_wholesale);
   const topAnnouncement = campaigns.find(
-    (c: any) => c.campaign_type === 'announcement' || c.campaign_type === 'banner'
+    (c: any) => c.campaign_type === 'announcement'
   ) as any;
   const hasFlashSection = sections.some(
     (s) => s.type === 'flash_deals' || s.type === 'flash_sales' || s.type === 'sale'
@@ -190,49 +192,93 @@ export const DynamicHomepage = () => {
     </div>
   );
 
-  // Place live Flash Sales section right after category_grid (or after hero_banner, or at top) if not already in homepage_sections
-  const categoryIdx = sections.findIndex((s) => s.type === 'category_grid');
-  const heroIdx = sections.findIndex((s) => s.type === 'hero_banner');
-  const fallbackInsertAfterIdx = categoryIdx >= 0 ? categoryIdx : heroIdx >= 0 ? heroIdx : -1;
+  const promoBannerSections = sections.filter((s) => s.type === 'promotional_banner');
+  const footerPromoSections = sections.filter((s) => s.type === 'footer_promotions');
+  const mainSections = sections.filter(
+    (s) => s.type !== 'footer_promotions' && s.type !== 'promotional_banner'
+  );
+
+  const featuredIdx = mainSections.findIndex(
+    (s) => s.type === 'featured_products' || s.type === 'featured'
+  );
+  const flashIdx = mainSections.findIndex(
+    (s) => s.type === 'flash_deals' || s.type === 'flash_sales' || s.type === 'sale'
+  );
+  const categoryIdx = mainSections.findIndex((s) => s.type === 'category_grid');
+  const heroIdx = mainSections.findIndex((s) => s.type === 'hero_banner');
+  const electronicsIdx = mainSections.findIndex(
+    (s) => s.type === 'electronics_zone' || s.type === 'electronics'
+  );
+
+  const fallbackInsertAfterIdx =
+    featuredIdx >= 0 ? featuredIdx : categoryIdx >= 0 ? categoryIdx : heroIdx >= 0 ? heroIdx : -1;
+
+  const campaignInsertAfterIdx =
+    featuredIdx >= 0 && flashIdx >= 0
+      ? Math.min(featuredIdx, flashIdx)
+      : featuredIdx >= 0
+        ? featuredIdx
+        : flashIdx >= 0
+          ? flashIdx - 1
+          : fallbackInsertAfterIdx;
 
   return (
-    <div className="flex flex-col gap-0 pb-20">
+    <div className="flex flex-col gap-0 pb-10">
       {topAnnouncement && (
         <div className="max-w-[1280px] mx-auto w-full px-4 sm:px-6 md:px-12 pt-3">
-          <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-            <div className="flex items-center gap-2.5 text-sm text-[#3A2418]">
-              <span className="p-1.5 rounded-lg bg-[#C65A28]/10 text-[#C65A28] shrink-0">
-                <Megaphone className="w-4 h-4" />
-              </span>
-              <div>
-                {topAnnouncement.badge_text && (
-                  <span className="font-bold text-[#C65A28] mr-2 uppercase text-xs tracking-wide">
-                    {topAnnouncement.badge_text}
-                  </span>
-                )}
-                <span className="font-semibold">{topAnnouncement.title}</span>
-                {topAnnouncement.description && (
-                  <span className="text-[#5F5A54] hidden sm:inline"> — {topAnnouncement.description}</span>
-                )}
+          {topAnnouncement.image_url ? (
+            <Link
+              to={topAnnouncement.cta_link || topAnnouncement.cta_url || '/products'}
+              onClick={() => {
+                void adminApi.publicPost(`/public/campaigns/${topAnnouncement.id}/track`, { event: 'click' });
+              }}
+              className="block w-full h-[60px] sm:h-[80px] md:h-[96px] max-h-[120px] rounded-xl overflow-hidden shadow-xs hover:shadow-md transition-shadow"
+            >
+              <img
+                src={topAnnouncement.image_url}
+                alt={topAnnouncement.title || 'Announcement'}
+                className="w-full h-full object-cover object-center"
+              />
+            </Link>
+          ) : (
+            <div className="bg-[#FFFDF8] border border-[#E8DCC9] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-xs min-h-[60px] md:min-h-[80px] max-h-[100px] md:max-h-[120px]">
+              <div className="flex items-center gap-2.5 text-sm text-[#3A2418]">
+                <span className="p-1.5 rounded-lg bg-[#C65A28]/10 text-[#C65A28] shrink-0">
+                  <Megaphone className="w-4 h-4" />
+                </span>
+                <div>
+                  {topAnnouncement.badge_text && (
+                    <span className="font-bold text-[#C65A28] mr-2 uppercase text-xs tracking-wide">
+                      {topAnnouncement.badge_text}
+                    </span>
+                  )}
+                  <span className="font-semibold">{topAnnouncement.title}</span>
+                  {topAnnouncement.description && (
+                    <span className="text-[#5F5A54] hidden sm:inline"> — {topAnnouncement.description}</span>
+                  )}
+                </div>
               </div>
+              {(topAnnouncement.cta_link || topAnnouncement.cta_url) && (
+                <Link
+                  to={topAnnouncement.cta_link || topAnnouncement.cta_url || '/products'}
+                  onClick={() => {
+                    void adminApi.publicPost(`/public/campaigns/${topAnnouncement.id}/track`, { event: 'click' });
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C65A28] hover:underline whitespace-nowrap shrink-0"
+                >
+                  {topAnnouncement.cta_text || topAnnouncement.cta_label || 'Shop Now'}
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              )}
             </div>
-            {(topAnnouncement.cta_link || topAnnouncement.cta_url) && (
-              <Link
-                to={topAnnouncement.cta_link || topAnnouncement.cta_url || '/products'}
-                onClick={() => {
-                  void adminApi.publicPost(`/public/campaigns/${topAnnouncement.id}/track`, { event: 'click' });
-                }}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C65A28] hover:underline whitespace-nowrap shrink-0"
-              >
-                {topAnnouncement.cta_text || topAnnouncement.cta_label || 'Shop Now'}
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            )}
-          </div>
+          )}
         </div>
       )}
+      {campaignInsertAfterIdx === -1 && (
+        <CampaignBannerSection promoSections={promoBannerSections} campaigns={campaigns} />
+      )}
       {!hasFlashSection && hasAnyFlashProducts && fallbackInsertAfterIdx === -1 && renderFallbackFlashSection()}
-      {sections.map((section, index) => {
+      {mainSections.map((section, index) => {
         const renderContent = () => {
           switch (section.type) {
             case 'hero_banner':
@@ -305,11 +351,23 @@ export const DynamicHomepage = () => {
 
         return (
           <React.Fragment key={section.id}>
+            {electronicsIdx >= 0 &&
+              index === electronicsIdx &&
+              footerPromoSections.map((footerSection) => (
+                <PreFooterBannerSection key={footerSection.id} section={footerSection} />
+              ))}
             {renderContent()}
+            {index === campaignInsertAfterIdx && (
+              <CampaignBannerSection promoSections={promoBannerSections} campaigns={campaigns} />
+            )}
             {!hasFlashSection && hasAnyFlashProducts && index === fallbackInsertAfterIdx && renderFallbackFlashSection()}
           </React.Fragment>
         );
       })}
+      {electronicsIdx === -1 &&
+        footerPromoSections.map((section) => (
+          <PreFooterBannerSection key={section.id} section={section} />
+        ))}
     </div>
   );
 };

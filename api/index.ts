@@ -9,6 +9,7 @@ import debugRoutes from "./debugRoutes.js";
 import deliveryRoutes from "../routes/deliveryRoutes.js";
 import notificationRoutes from "../routes/notificationRoutes.js";
 import adminRoutes from "../routes/adminRoutes.js";
+import seoRoutes, { generateSitemapData, buildRobotsTxt } from "../routes/seoRoutes.js";
 import { handlePayHeroCallback } from "../routes/payheroCallback.js";
 import rateLimit from "express-rate-limit";
 import { apiErrorMiddleware, sendSafeApiError } from "../routes/apiErrorHandler.js";
@@ -18,6 +19,31 @@ const app = express();
 app.set("trust proxy", 1);
 
 app.use(express.json({ limit: "50mb" }));
+
+// Support Vercel root /sitemap.xml and /robots.txt rewrites reliably
+app.use(async (req, res, next) => {
+  const seoRoute = req.query?.__seo_route;
+  if (seoRoute === "sitemap") {
+    try {
+      const { xml } = await generateSitemapData();
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      return res.status(200).send(xml);
+    } catch (err: any) {
+      return res.status(500).type("text/plain").send("Failed to generate sitemap");
+    }
+  }
+  if (seoRoute === "robots") {
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.status(200).send(buildRobotsTxt());
+  }
+  return next();
+});
+
+// Dynamic SEO routes (/api/sitemap.xml, /api/robots.txt, /sitemap.xml, /robots.txt)
+app.use(seoRoutes);
 
 // Mount PayHero callback routes before rate limiter
 app.post("/api/payhero/callback", handlePayHeroCallback);

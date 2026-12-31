@@ -14,6 +14,7 @@ import * as z from 'zod';
 import { notify } from '../../lib/notify';
 import { adminApi } from '../../lib/adminApi';
 import { notifyAppError, logClientDeveloperError, validateUploadFile } from '../../lib/errorHandling';
+import { pingSitemapRevalidate } from '../../lib/seo';
 import { cn } from '../../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { DynamicCategorySelector } from '../../components/admin/categories/DynamicCategorySelector';
@@ -287,6 +288,7 @@ name: data.name,
         });
       }
 
+      pingSitemapRevalidate();
       notify.success(isEditing ? 'Wholesale Product updated successfully' : 'Wholesale Product created successfully');
       navigate('/admin/dashboard/wholesale');
     } catch (error: any) {

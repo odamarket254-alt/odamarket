@@ -7,6 +7,8 @@ import { supabase } from "../lib/supabase";
 import { motion } from "framer-motion";
 import { OptimizedImage } from "../components/ui/OptimizedImage";
 import { CUSTOMER_MESSAGES, logClientDeveloperError } from "../lib/errorHandling";
+import { useSeoMeta } from "../lib/seo";
+import { DEFAULT_SOCIAL_IMAGE, SITE_URL } from "../lib/seoConfig";
 
 // A component for the horizontally scrollable section of subcategories
 const CategorySection = ({ parent, children }: { parent: any, children: any[] }) => {
@@ -175,6 +177,25 @@ const CategorySection = ({ parent, children }: { parent: any, children: any[] })
 };
 
 export default function CategoriesPage() {
+  useSeoMeta({
+    title: "Shop All Product Categories | ODA Market Kenya",
+    description:
+      "Browse all online shopping categories at ODA Market Kenya: Beauty, Groceries, Fresh Produce, Dairy & Eggs, Bakery & Bread, Pantry, Beverages & Electronics.",
+    canonical: `${SITE_URL}/categories`,
+    robots: "index, follow",
+    ogImage: DEFAULT_SOCIAL_IMAGE,
+    schemas: [
+      {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        itemListElement: [
+          { "@type": "ListItem", position: 1, name: "Home", item: `${SITE_URL}/` },
+          { "@type": "ListItem", position: 2, name: "Categories", item: `${SITE_URL}/categories` },
+        ],
+      },
+    ],
+  });
+
   const [categories, setCategories] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);

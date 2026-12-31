@@ -120,13 +120,14 @@ export function Header() {
 
   const [categories, setCategories] = useState<{name: string, slug: string, highlight?: boolean}[]>([
     { name: "Deals & Offers", slug: "deals", highlight: true },
+    { name: "Beauty", slug: "beauty" },
+    { name: "Groceries", slug: "groceries" },
     { name: "Fresh Produce", slug: "fresh-produce" },
-    { name: "Meat & Seafood", slug: "meat-seafood" },
-    { name: "Dairy & Eggs", slug: "dairy-eggs" },
-    { name: "Bakery", slug: "bakery" },
+    { name: "Dairy & Eggs", slug: "dairy-and-eggs" },
+    { name: "Bakery & Bread", slug: "bakery-and-bread" },
+    { name: "Pantry & Dry Goods", slug: "pantry-and-dry-goods" },
     { name: "Beverages", slug: "beverages" },
-    { name: "Snacks", slug: "snacks" },
-    { name: "Household", slug: "household" },
+    { name: "Electronics", slug: "electronics" },
   ]);
 
   useEffect(() => {

@@ -58,7 +58,7 @@ export interface PublicStoreConfig {
 export const DEFAULT_PUBLIC_CONFIG: PublicStoreConfig = {
   general: {
     marketplace_name: 'ODA Market',
-    tagline: 'Trusted East African B2B & Retail Marketplace',
+    tagline: 'Fresh Groceries, Electronics & Everyday Essentials Delivered Fast',
     currency_code: 'KES',
     currency_symbol: 'KSh',
     timezone: 'Africa/Nairobi',

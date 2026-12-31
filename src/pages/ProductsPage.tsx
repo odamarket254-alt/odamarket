@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { Search, ChevronDown, ChevronRight, LayoutGrid, List, SlidersHorizontal, X, Loader2, Star } from "lucide-react";
 import { cn } from "../lib/utils";
@@ -8,12 +8,22 @@ import { ProductCard } from "../components/products/ProductCard";
 import { useTranslation } from "../context/LanguageContext";
 import { CUSTOMER_MESSAGES, logClientDeveloperError } from "../lib/errorHandling";
 import { useFlashSales } from "../hooks/useFlashSales";
+import { useSeoMeta } from "../lib/seo";
+import {
+  DEFAULT_SOCIAL_IMAGE,
+  SITE_URL,
+  findConfirmedCategoryBySlug,
+  resolveAbsoluteImageUrl,
+  sanitizeMetaText,
+} from "../lib/seoConfig";
 
 const ITEMS_PER_PAGE = 20;
 
 export default function ProductsPage() {
   useFlashSales();
   const { t, language } = useTranslation();
+  const navigate = useNavigate();
+  const { categorySlug } = useParams<{ categorySlug?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   
   const query = searchParams.get("q") || "";
@@ -24,8 +34,13 @@ export default function ProductsPage() {
   const sortParam = searchParams.get("sort") || "latest";
   const pageParam = parseInt(searchParams.get("page") || "1", 10);
   
-  const selectedCategories = useMemo(() => categoriesParam ? categoriesParam.split(",") : [], [categoriesParam]);
-  const selectedBrands = useMemo(() => brandsParam ? brandsParam.split(",") : [], [brandsParam]);
+  const selectedCategories = useMemo(() => {
+    if (categorySlug && !categoriesParam) {
+      return [categorySlug];
+    }
+    return categoriesParam ? categoriesParam.split(",").filter(Boolean) : [];
+  }, [categorySlug, categoriesParam]);
+  const selectedBrands = useMemo(() => brandsParam ? brandsParam.split(",").filter(Boolean) : [], [brandsParam]);
 
   const [products, setProducts] = useState<any[]>([]);
   const [totalProducts, setTotalProducts] = useState(0);
@@ -37,7 +52,7 @@ export default function ProductsPage() {
     queryKey: ['products-metadata'],
     queryFn: async () => {
       const [catsRes, brandsRes, rpcRes] = await Promise.all([
-        supabase.from("categories").select("id, name, slug").eq("is_active", true).order("name"),
+        supabase.from("categories").select("*").eq("is_active", true).order("name"),
         supabase.from("brands").select("id, name, slug").eq("is_active", true).order("name"),
         supabase.rpc("get_product_aggregates")
       ]);
@@ -84,6 +99,124 @@ export default function ProductsPage() {
     setLocalMaxPrice(maxPriceParam || priceBounds.max.toString());
   }, [minPriceParam, maxPriceParam, priceBounds.min, priceBounds.max]);
 
+  const matchedRouteCategory = useMemo(() => {
+    const activeSlug = categorySlug || (selectedCategories.length === 1 ? selectedCategories[0] : undefined);
+    if (!activeSlug) return null;
+    const confirmed = findConfirmedCategoryBySlug(activeSlug);
+    const lowerTarget = activeSlug.trim().toLowerCase();
+    const dbCat =
+      allCategories.find(
+        (c: any) =>
+          (c.slug && c.slug.toLowerCase() === lowerTarget) ||
+          c.id === activeSlug ||
+          (confirmed && c.slug && confirmed.aliases.includes(c.slug.toLowerCase()))
+      ) || null;
+    return { activeSlug, confirmed, dbCat };
+  }, [categorySlug, selectedCategories, allCategories]);
+
+  const seoMeta = useMemo(() => {
+    const hasSearchOrFilterParams = Boolean(query || brandsParam || minPriceParam || maxPriceParam);
+    if (categorySlug) {
+      const confirmed = matchedRouteCategory?.confirmed;
+      const dbCat = matchedRouteCategory?.dbCat;
+      if (confirmed) {
+        const canonical = `${SITE_URL}/category/${confirmed.slug}`;
+        return {
+          title: confirmed.seoTitle,
+          description: confirmed.seoDescription,
+          canonical,
+          robots: hasSearchOrFilterParams ? "noindex, follow" : "index, follow",
+          keywords: confirmed.keywords,
+          ogImage: dbCat ? resolveAbsoluteImageUrl(dbCat.image_url || dbCat.banner_url) : DEFAULT_SOCIAL_IMAGE,
+          schemas: [
+            {
+              "@context": "https://schema.org",
+              "@type": "BreadcrumbList",
+              itemListElement: [
+                { "@type": "ListItem", position: 1, name: "Home", item: `${SITE_URL}/` },
+                { "@type": "ListItem", position: 2, name: "Categories", item: `${SITE_URL}/categories` },
+                { "@type": "ListItem", position: 3, name: confirmed.name, item: canonical },
+              ],
+            },
+          ],
+        };
+      }
+      const catName = dbCat?.name || categorySlug.replace(/-/g, " ").replace(/\b\w/g, (m) => m.toUpperCase());
+      const resolvedSlug = dbCat?.slug || categorySlug;
+      const canonical = `${SITE_URL}/category/${resolvedSlug}`;
+      return {
+        title: sanitizeMetaText(dbCat?.seo_title || `${catName} Online in Kenya | ODA Market`, 65),
+        description: sanitizeMetaText(
+          dbCat?.seo_description ||
+            `Shop quality ${catName} online at ODA Market Kenya. Fast doorstep delivery and convenient M-Pesa checkout.`,
+          160
+        ),
+        canonical,
+        robots: hasSearchOrFilterParams ? "noindex, follow" : "index, follow",
+        ogImage: dbCat ? resolveAbsoluteImageUrl(dbCat.image_url || dbCat.banner_url) : DEFAULT_SOCIAL_IMAGE,
+        schemas: [
+          {
+            "@context": "https://schema.org",
+            "@type": "BreadcrumbList",
+            itemListElement: [
+              { "@type": "ListItem", position: 1, name: "Home", item: `${SITE_URL}/` },
+              { "@type": "ListItem", position: 2, name: "Categories", item: `${SITE_URL}/categories` },
+              { "@type": "ListItem", position: 3, name: catName, item: canonical },
+            ],
+          },
+        ],
+      };
+    }
+
+    if (matchedRouteCategory?.confirmed && !hasSearchOrFilterParams) {
+      const confirmed = matchedRouteCategory.confirmed;
+      const canonical = `${SITE_URL}/category/${confirmed.slug}`;
+      return {
+        title: confirmed.seoTitle,
+        description: confirmed.seoDescription,
+        canonical,
+        robots: "index, follow",
+        keywords: confirmed.keywords,
+        ogImage: DEFAULT_SOCIAL_IMAGE,
+        schemas: [
+          {
+            "@context": "https://schema.org",
+            "@type": "BreadcrumbList",
+            itemListElement: [
+              { "@type": "ListItem", position: 1, name: "Home", item: `${SITE_URL}/` },
+              { "@type": "ListItem", position: 2, name: "Categories", item: `${SITE_URL}/categories` },
+              { "@type": "ListItem", position: 3, name: confirmed.name, item: canonical },
+            ],
+          },
+        ],
+      };
+    }
+
+    const canonical = `${SITE_URL}/products`;
+    return {
+      title: query
+        ? `${sanitizeMetaText(query, 35)} | Search Products | ODA Market`
+        : "Shop Groceries, Fresh Food & Electronics | ODA Market",
+      description:
+        "Browse all products on ODA Market Kenya. Shop fresh produce, groceries, dairy, bakery, pantry goods, beverages, beauty & electronics with fast delivery.",
+      canonical,
+      robots: query ? "noindex, follow" : "index, follow",
+      ogImage: DEFAULT_SOCIAL_IMAGE,
+      schemas: [
+        {
+          "@context": "https://schema.org",
+          "@type": "BreadcrumbList",
+          itemListElement: [
+            { "@type": "ListItem", position: 1, name: "Home", item: `${SITE_URL}/` },
+            { "@type": "ListItem", position: 2, name: "All Products", item: canonical },
+          ],
+        },
+      ],
+    };
+  }, [categorySlug, matchedRouteCategory, query, brandsParam, minPriceParam, maxPriceParam]);
+
+  useSeoMeta(seoMeta);
+
 // 2. Fetch Filtered Products
   const fetchProducts = useCallback(async () => {
     if (metadataLoading) return;
@@ -104,9 +237,31 @@ export default function ProductsPage() {
         q = q.ilike("name", `%${query}%`);
       }
       
-      // Filter by Categories
+      // Filter by Categories (supports /category/:categorySlug, aliases, IDs, and child subcategories)
       if (selectedCategories.length > 0 && allCategories.length > 0) {
-        const catIds = allCategories.filter(c => selectedCategories.includes(c.slug)).map(c => c.id);
+        const directMatchedIds = new Set<string>();
+        for (const sel of selectedCategories) {
+          const lowerSel = sel.trim().toLowerCase();
+          const confirmed = findConfirmedCategoryBySlug(lowerSel);
+          for (const cat of allCategories) {
+            const catSlug = (cat.slug || "").toLowerCase();
+            if (
+              catSlug === lowerSel ||
+              cat.id === sel ||
+              (confirmed && confirmed.aliases.includes(catSlug)) ||
+              (confirmed && cat.name?.toLowerCase() === confirmed.name.toLowerCase())
+            ) {
+              directMatchedIds.add(cat.id);
+            }
+          }
+        }
+        // Include child subcategories under matched root categories
+        for (const cat of allCategories) {
+          if (cat.parent_id && directMatchedIds.has(cat.parent_id)) {
+            directMatchedIds.add(cat.id);
+          }
+        }
+        const catIds = Array.from(directMatchedIds);
         if (catIds.length > 0) {
           q = q.in("category_id", catIds);
         } else {
@@ -193,6 +348,16 @@ export default function ProductsPage() {
     const newCats = selectedCategories.includes(slug)
       ? selectedCategories.filter(c => c !== slug)
       : [...selectedCategories, slug];
+    if (categorySlug) {
+      if (newCats.length === 1) {
+        navigate(`/category/${newCats[0]}`);
+      } else if (newCats.length === 0) {
+        navigate('/products');
+      } else {
+        navigate(`/products?category=${encodeURIComponent(newCats.join(","))}`);
+      }
+      return;
+    }
     updateParams({ category: newCats.join(",") });
   };
 
@@ -208,6 +373,10 @@ export default function ProductsPage() {
   };
   
   const clearFilters = () => {
+    if (categorySlug) {
+      navigate('/products');
+      return;
+    }
     updateParams({ category: null, brand: null, minPrice: null, maxPrice: null, q: null });
     setLocalMinPrice(priceBounds.min.toString());
     setLocalMaxPrice(priceBounds.max.toString());
@@ -217,16 +386,23 @@ export default function ProductsPage() {
   const filteredBrands = allBrands.filter(b => b.name.toLowerCase().includes(brandSearchQuery.toLowerCase()));
   const displayCategories = allCategories.filter(c => categoryCounts[c.id] > 0 || selectedCategories.includes(c.slug));
 
+  const activeCategoryLabel =
+    matchedRouteCategory?.confirmed?.name ||
+    matchedRouteCategory?.dbCat?.name ||
+    (categorySlug ? categorySlug.replace(/-/g, " ").replace(/\b\w/g, (m) => m.toUpperCase()) : null);
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] pt-[80px] lg:pt-[100px] pb-24 font-sans text-[#111827]">
       <div className="border-b border-[#E5E7EB] bg-[#FFFDF8]">
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-4">
-          <nav className="flex text-[13px] font-medium text-[#6B7280]">
-            <Link to="/" className="hover:text-[slate-900] transition-colors">{t('nav.home', 'Home')}</Link>
+          <nav aria-label="Breadcrumb" className="flex text-[13px] font-medium text-[#6B7280]">
+            <Link to="/" className="hover:text-[#C65A28] transition-colors">{t('nav.home', 'Home')}</Link>
             <ChevronRight className="w-4 h-4 mx-2" />
-            <Link to="/categories" className="hover:text-[slate-900] transition-colors cursor-pointer">{t('nav.categories', 'Categories')}</Link>
+            <Link to="/categories" className="hover:text-[#C65A28] transition-colors cursor-pointer">{t('nav.categories', 'Categories')}</Link>
             <ChevronRight className="w-4 h-4 mx-2" />
-            <span className="text-[slate-900] font-bold">{t('products.all_products', 'All Products')}</span>
+            <span className="text-[#3A2418] font-bold">
+              {activeCategoryLabel || t('products.all_products', 'All Products')}
+            </span>
           </nav>
         </div>
       </div>
@@ -234,11 +410,13 @@ export default function ProductsPage() {
       <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 mt-8">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-8">
           <div>
-            <h1 className="text-[28px] lg:text-[32px] font-black tracking-tight text-[slate-900] mb-2">
-              {query ? `${t('products.results_for', 'Results for')} "${query}"` : t('products.all_products', 'All Products')}
+            <h1 className="text-[28px] lg:text-[32px] font-black tracking-tight text-[#3A2418] mb-2">
+              {query
+                ? `${t('products.results_for', 'Results for')} "${query}"`
+                : activeCategoryLabel || t('products.all_products', 'All Products')}
             </h1>
             <p className="text-[#6B7280] font-medium">
-              {t('products.showing_results', 'Showing products')} {(pageParam - 1) * ITEMS_PER_PAGE + 1}–{Math.min(pageParam * ITEMS_PER_PAGE, totalProducts)} / {totalProducts}
+              {t('products.showing_results', 'Showing products')} {totalProducts > 0 ? (pageParam - 1) * ITEMS_PER_PAGE + 1 : 0}–{Math.min(pageParam * ITEMS_PER_PAGE, totalProducts)} / {totalProducts}
             </p>
           </div>
 

@@ -16,6 +16,7 @@ import debugRoutes from "./api/debugRoutes.js";
 import deliveryRoutes from "./routes/deliveryRoutes.js";
 import notificationRoutes, { startAdminOrderRealtimeWatcher } from "./routes/notificationRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
+import seoRoutes, { injectSeoIntoHtml, startSitemapRealtimeWatcher } from "./routes/seoRoutes.js";
 import rateLimit from "express-rate-limit";
 import { apiErrorMiddleware, sendSafeApiError } from "./routes/apiErrorHandler.js";
 import { CUSTOMER_MESSAGES } from "./src/lib/errorMapper.js";
@@ -96,6 +97,9 @@ async function startServer() {
 
   // Image optimization proxy - mounted before strict API rate limiting to prevent image loads exhausting API quota
   app.use("/api/image", imageRoutes);
+
+  // Dynamic SEO routes (/sitemap.xml, /robots.txt, /api/sitemap.xml, /api/robots.txt) before rate limiters & static files
+  app.use(seoRoutes);
 
   // Webhook Routes (PostgreSQL triggers, Supabase webhooks)
   app.use("/api/webhooks", webhookRoutes);
@@ -259,11 +263,11 @@ async function startServer() {
         middlewareMode: true,
         hmr: false, // HMR is disabled in AI Studio preview environment
       },
-      appType: "spa", // Handles SPA frontend routing fallback automatically in dev
+      appType: "custom", // Lets custom '*' handler inject per-route SEO & JSON-LD before serving
     });
     app.use(vite.middlewares);
 
-    // Explicit fallback for deep links in development just in case
+    // Explicit fallback for deep links in development with server-side SEO & JSON-LD injection
     app.get("*", async (req, res, next) => {
       if (req.originalUrl.startsWith("/api")) return next();
       
@@ -271,19 +275,33 @@ async function startServer() {
         const fs = await import("fs/promises");
         let template = await fs.readFile(path.join(process.cwd(), "index.html"), "utf-8");
         template = await vite.transformIndexHtml(req.originalUrl, template);
-        res.status(200).set({ "Content-Type": "text/html" }).end(template);
+        const { html, robots } = await injectSeoIntoHtml(template, req.originalUrl);
+        if (robots.includes("noindex")) {
+          res.setHeader("X-Robots-Tag", robots);
+        }
+        res.status(200).set({ "Content-Type": "text/html" }).end(html);
       } catch (e) {
         vite.ssrFixStacktrace(e as Error);
         next(e);
       }
     });
   } else {
-    // Production frontend serving
+    // Production frontend serving (index: false lets '*' inject dynamic SEO head tags on '/')
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    // SPA fallback handling
-    app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+    app.use(express.static(distPath, { index: false }));
+    app.get("*", async (req, res, next) => {
+      if (req.originalUrl.startsWith("/api")) return next();
+      try {
+        const fs = await import("fs/promises");
+        const template = await fs.readFile(path.join(distPath, "index.html"), "utf-8");
+        const { html, robots } = await injectSeoIntoHtml(template, req.originalUrl);
+        if (robots.includes("noindex")) {
+          res.setHeader("X-Robots-Tag", robots);
+        }
+        res.status(200).set({ "Content-Type": "text/html; charset=utf-8" }).end(html);
+      } catch {
+        res.sendFile(path.join(distPath, "index.html"));
+      }
     });
   }
 
@@ -313,6 +331,7 @@ async function startServer() {
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
     startAdminOrderRealtimeWatcher();
+    startSitemapRealtimeWatcher();
   });
 }
 

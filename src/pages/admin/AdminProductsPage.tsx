@@ -15,6 +15,7 @@ import { notifyAppError } from '../../lib/errorHandling';
 import { format } from 'date-fns';
 import { BulkProductUploadModal } from '../../components/admin/products/BulkProductUploadModal';
 import { BulkProductEditModal } from '../../components/admin/products/BulkProductEditModal';
+import { pingSitemapRevalidate } from '../../lib/seo';
 import * as XLSX from 'xlsx';
 
 export default function AdminProductsPage() {
@@ -146,6 +147,7 @@ export default function AdminProductsPage() {
         if (error) throw error;
         notify.success(`Activated ${selectedIds.length} products`);
       }
+      pingSitemapRevalidate();
       setSelectedIds([]);
       fetchProducts();
     } catch (error: any) {
@@ -450,6 +452,7 @@ export default function AdminProductsPage() {
         isOpen={isBulkUploadOpen}
         onClose={() => setIsBulkUploadOpen(false)}
         onComplete={() => {
+          pingSitemapRevalidate();
           setIsBulkUploadOpen(false);
           fetchProducts();
           fetchStats();
@@ -461,6 +464,7 @@ export default function AdminProductsPage() {
         onClose={() => setIsBulkEditOpen(false)}
         selectedIds={selectedIds}
         onComplete={() => {
+          pingSitemapRevalidate();
           setIsBulkEditOpen(false);
           setSelectedIds([]);
           fetchProducts();

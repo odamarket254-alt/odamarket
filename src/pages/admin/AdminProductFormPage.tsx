@@ -14,6 +14,7 @@ import * as z from 'zod';
 import { notify } from '../../lib/notify';
 import { adminApi } from '../../lib/adminApi';
 import { logClientDeveloperError, notifyAppError, validateUploadFile } from '../../lib/errorHandling';
+import { pingSitemapRevalidate } from '../../lib/seo';
 import { cn } from '../../lib/utils';
 import { motion, AnimatePresence } from 'framer-motion';
 import { DynamicCategorySelector } from '../../components/admin/categories/DynamicCategorySelector';
@@ -288,6 +289,7 @@ name: data.name,
         });
       }
 
+      pingSitemapRevalidate();
       notify.success(isEditing ? 'Product updated successfully' : 'Product created successfully');
       navigate('/admin/products');
     } catch (error: any) {

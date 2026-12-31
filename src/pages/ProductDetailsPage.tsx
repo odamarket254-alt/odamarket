@@ -25,6 +25,15 @@ import { adminApi } from "../lib/adminApi";
 import { useFlashSales, useLiveCountdown } from "../hooks/useFlashSales";
 import { useStoreSettings } from "../hooks/useStoreSettings";
 import { useHorizontalScroll } from "../hooks/useHorizontalScroll";
+import { useSeoMeta } from "../lib/seo";
+import {
+  DEFAULT_SOCIAL_IMAGE,
+  SITE_NAME,
+  SITE_URL,
+  findConfirmedCategoryBySlug,
+  resolveAbsoluteImageUrl,
+  sanitizeMetaText,
+} from "../lib/seoConfig";
 
 interface CarouselSectionProps {
   title: string;
@@ -134,27 +143,12 @@ export default function ProductDetailsPage() {
       setQueryErrorMessage(null);
       setQuantity(1);
 
-      const [prodRes, imgRes, relatedRes, infoRes] = await Promise.all([
-        supabase
-          .from("products")
-          .select("*, category:categories!left(id, name, slug), brands(id, name, slug)")
-          .eq("id", id)
-          .single(),
-        supabase
-          .from("product_images")
-          .select("id, url, sort_order")
-          .eq("product_id", id)
-          .order("sort_order", { ascending: true }),
-        supabase
-          .from("products")
-          .select("*, category:categories!left(id, name, slug), brands(id, name, slug)")
-          .eq("is_active", true)
-          .neq("id", id)
-          .order("is_featured", { ascending: false })
-          .order("created_at", { ascending: false })
-          .limit(24),
-        adminApi.publicGet(`/public/products/${id}/information`).catch(() => ({ information: "" })),
-      ]);
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+      const prodRes = await supabase
+        .from("products")
+        .select("*, category:categories!left(id, name, slug), brands(id, name, slug)")
+        .eq(isUuid ? "id" : "slug", id)
+        .single();
 
       if (prodRes.error) {
         const normalized = logClientDeveloperError(prodRes.error, { operation: "product_load" });
@@ -167,7 +161,25 @@ export default function ProductDetailsPage() {
       }
 
       const loadedProduct = prodRes.data;
+      const resolvedId = loadedProduct.id;
       setProduct(loadedProduct);
+
+      const [imgRes, relatedRes, infoRes] = await Promise.all([
+        supabase
+          .from("product_images")
+          .select("id, url, sort_order")
+          .eq("product_id", resolvedId)
+          .order("sort_order", { ascending: true }),
+        supabase
+          .from("products")
+          .select("*, category:categories!left(id, name, slug), brands(id, name, slug)")
+          .eq("is_active", true)
+          .neq("id", resolvedId)
+          .order("is_featured", { ascending: false })
+          .order("created_at", { ascending: false })
+          .limit(24),
+        adminApi.publicGet(`/public/products/${resolvedId}/information`).catch(() => ({ information: "" })),
+      ]);
 
       const urls: string[] = [];
       if (loadedProduct?.image_url) urls.push(loadedProduct.image_url);
@@ -252,6 +264,100 @@ export default function ProductDetailsPage() {
     : Number(product?.price || product?.regular_price || 0);
 
   const isOutOfStock = typeof product?.stock === "number" && product.stock <= 0;
+
+  const productSeoMeta = useMemo(() => {
+    if (loading) return null;
+    if (!product || product.is_active === false || product.is_public === false) {
+      return {
+        title: `Product Not Found | ${SITE_NAME}`,
+        description: "Browse groceries, fresh produce, dairy, bakery, pantry goods, beverages, beauty & electronics at ODA Market Kenya.",
+        canonical: `${SITE_URL}/products/${id || ""}`,
+        robots: "noindex, nofollow",
+        ogImage: DEFAULT_SOCIAL_IMAGE,
+        schemas: [],
+      };
+    }
+
+    const canonicalUrl = `${SITE_URL}/products/${product.id}`;
+    const catSlugRaw = product.category?.slug;
+    const confirmedCat = findConfirmedCategoryBySlug(catSlugRaw);
+    const catName = confirmedCat?.name || product.category?.name || "Products";
+    const catUrl = confirmedCat
+      ? `${SITE_URL}/category/${confirmedCat.slug}`
+      : catSlugRaw
+        ? `${SITE_URL}/category/${catSlugRaw}`
+        : `${SITE_URL}/products`;
+
+    const primaryImage = resolveAbsoluteImageUrl(galleryImages[0] || product.image_url);
+    const imageList = galleryImages.length > 0
+      ? galleryImages.map((img) => resolveAbsoluteImageUrl(img))
+      : [primaryImage];
+
+    const fallbackDescription = `Order ${product.name}${catName !== "Products" ? ` in ${catName}` : ""} online at ${SITE_NAME} Kenya for KSh ${effectiveUnitPrice.toLocaleString("en-US")}. Fast doorstep delivery & M-Pesa checkout.`;
+    const description = sanitizeMetaText(product.seo_description || product.description || fallbackDescription, 160);
+    const title = sanitizeMetaText(product.seo_title || `Buy ${product.name} Online | ${SITE_NAME} Kenya`, 65);
+
+    const productSchema: Record<string, unknown> = {
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: product.name,
+      image: imageList,
+      description,
+      sku: product.sku || product.id,
+      category: catName,
+      offers: {
+        "@type": "Offer",
+        url: canonicalUrl,
+        priceCurrency: "KES",
+        price: effectiveUnitPrice.toFixed(2),
+        availability: isOutOfStock
+          ? "https://schema.org/OutOfStock"
+          : "https://schema.org/InStock",
+        itemCondition: "https://schema.org/NewCondition",
+        seller: {
+          "@type": "Organization",
+          name: SITE_NAME,
+        },
+      },
+    };
+
+    if (product.brands?.name) {
+      productSchema.brand = {
+        "@type": "Brand",
+        name: product.brands.name,
+      };
+    }
+
+    if (Number(product.reviews_count) > 0 && Number(product.rating) > 0) {
+      productSchema.aggregateRating = {
+        "@type": "AggregateRating",
+        ratingValue: Number(product.rating).toFixed(1),
+        reviewCount: Number(product.reviews_count),
+      };
+    }
+
+    const breadcrumbSchema: Record<string, unknown> = {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Home", item: `${SITE_URL}/` },
+        { "@type": "ListItem", position: 2, name: catName, item: catUrl },
+        { "@type": "ListItem", position: 3, name: product.name, item: canonicalUrl },
+      ],
+    };
+
+    return {
+      title,
+      description,
+      canonical: canonicalUrl,
+      robots: "index, follow",
+      ogType: "product",
+      ogImage: primaryImage,
+      schemas: [productSchema, breadcrumbSchema],
+    };
+  }, [loading, product, id, galleryImages, effectiveUnitPrice, isOutOfStock]);
+
+  useSeoMeta(productSeoMeta);
 
   const discountPercent = useMemo(() => {
     if (hasFlashDeal && flashDeal!.discount_percent && Number(flashDeal!.discount_percent) > 0) {
@@ -450,6 +556,13 @@ export default function ProductDetailsPage() {
     },
   ];
 
+  const confirmedCategory = findConfirmedCategoryBySlug(product.category?.slug);
+  const resolvedCategoryPath = confirmedCategory
+    ? `/category/${confirmedCategory.slug}`
+    : product.category?.slug
+      ? `/category/${product.category.slug}`
+      : "/products";
+
   return (
     <div className="w-full bg-[#FAF5EC] text-[#3A2418] pt-20 md:pt-24 pb-16">
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8">
@@ -469,7 +582,7 @@ export default function ProductDetailsPage() {
             <>
               <span aria-hidden="true">&gt;</span>
               <Link
-                to={`/products?category=${product.category.slug || product.category.id}`}
+                to={resolvedCategoryPath}
                 className="text-[#C65A28] hover:underline shrink-0"
               >
                 {categoryName}
@@ -569,7 +682,7 @@ export default function ProductDetailsPage() {
                     </>
                   ) : (
                     <Link
-                      to={`/products?category=${product.category.slug || product.category.id}`}
+                      to={resolvedCategoryPath}
                       className="font-bold text-[#C65A28] hover:underline uppercase"
                     >
                       {categoryName}
@@ -882,11 +995,7 @@ export default function ProductDetailsPage() {
 
         <HorizontalProductCarousel
           title="People Who Viewed This Item Also Viewed"
-          seeAllTo={
-            categoryName
-              ? `/products?category=${product.category.slug || product.category.id}`
-              : "/products"
-          }
+          seeAllTo={categoryName ? resolvedCategoryPath : "/products"}
           products={alsoViewedItems}
         />
       </div>

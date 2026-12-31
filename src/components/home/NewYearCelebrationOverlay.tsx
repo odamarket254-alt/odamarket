@@ -95,8 +95,8 @@ export const NewYearCelebrationOverlay: React.FC = () => {
 
     const yearTimer = window.setTimeout(() => setPhase("year"), 450);
     const greetingTimer = window.setTimeout(() => setPhase("greeting"), 1200);
-    const fadeTimer = window.setTimeout(() => setPhase("fadeout"), 4700);
-    const removeTimer = window.setTimeout(() => setShouldRender(false), 5750);
+    const fadeTimer = window.setTimeout(() => setPhase("fadeout"), 29000);
+    const removeTimer = window.setTimeout(() => setShouldRender(false), 30050);
 
     return () => {
       window.clearTimeout(yearTimer);
@@ -138,6 +138,10 @@ export const NewYearCelebrationOverlay: React.FC = () => {
 
     const createBurst = (x: number, y: number, primaryColor: string, style: FireworkRocket["style"]) => {
       const mobile = isMobileViewport();
+      const maxParticles = mobile ? 260 : 520;
+      if (particles.length >= maxParticles) {
+        particles.splice(0, particles.length - maxParticles + (mobile ? 42 : 76));
+      }
       const baseCount = mobile ? 42 : 76;
       const secondaryColor = pickRandom(FIREWORK_COLORS);
 
@@ -235,11 +239,15 @@ export const NewYearCelebrationOverlay: React.FC = () => {
 
       ctx.globalCompositeOperation = "lighter";
 
-      // Launch fireworks actively during opening and grand finale before fadeout
-      const launchInterval = elapsed < 1500 ? 320 : elapsed < 4000 ? 440 : 99999;
-      if (now - lastLaunchTime > launchInterval && elapsed < 4100) {
+      // Launch fireworks continuously across the 30-second celebration with a grand finale before fadeout
+      const launchInterval =
+        elapsed < 3000 ? 340 : elapsed < 24000 ? 520 : elapsed < 28400 ? 360 : 99999;
+      if (now - lastLaunchTime > launchInterval && elapsed < 28400) {
         launchRocket();
-        if (elapsed > 2600 && elapsed < 3800 && Math.random() > 0.45) {
+        if (
+          ((elapsed > 5000 && elapsed < 24000 && Math.random() > 0.72) ||
+            (elapsed >= 24000 && elapsed < 28000 && Math.random() > 0.4))
+        ) {
           launchRocket();
         }
         lastLaunchTime = now;
